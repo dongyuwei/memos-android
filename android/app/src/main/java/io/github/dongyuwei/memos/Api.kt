@@ -1,0 +1,143 @@
+package io.github.dongyuwei.memos
+
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.Properties
+
+class ApiException(val httpCode: Int, message: String) : Exception(message)
+
+/**
+ * Seam so unit tests can assert the request shape without a socket; the JVM's
+ * HttpURLConnection rejects PATCH while Android's (OkHttp-backed) does not.
+ */
+data class HttpRequest(val method: String, val url: String, val headers: Map<String, String>, val body: String?)
+
+data class HttpResponse(val code: Int, val body: String)
+
+fun interface HttpSender {
+    fun send(req: HttpRequest): HttpResponse
+}
+
+/** Production sender. Never log req.headers: they contain the PAT. */
+object JdkHttpSender : HttpSender {
+    override fun send(req: HttpRequest): HttpResponse {
+        val conn = (URL(req.url).openConnection() as HttpURLConnection).apply {
+            requestMethod = req.method
+            connectTimeout = 10_000
+            readTimeout = 15_000
+            req.headers.forEach { (k, v) -> setRequestProperty(k, v) }
+            if (req.body != null) doOutput = true
+        }
+        try {
+            if (req.body != null) conn.outputStream.use { it.write(req.body.toByteArray()) }
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            return HttpResponse(code, stream?.use { it.readBytes().decodeToString() } ?: "")
+        } finally {
+            conn.disconnect()
+        }
+    }
+}
+
+/**
+ * memos 0.29.1 REST API. Flat JSON bodies (0.29.1 silently drops content
+ * nested under "memo"), Bearer PAT auth, /api/v1 prefix.
+ */
+class MemosApi(
+    private val server: String,
+    private val token: String,
+    private val sender: HttpSender = JdkHttpSender,
+) {
+    // explicitDefaults: visibility must always be sent; omitting it is fine
+    // server-side but keeps the request identical to the curl-verified shape.
+    private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+
+    fun list(pageSize: Int = 200): List<Memo> =
+        json.decodeFromString<ListMemosResponse>(request("GET", "/api/v1/memos?page_size=$pageSize")).memos
+
+    fun get(id: String): Memo =
+        json.decodeFromString(request("GET", "/api/v1/memos/$id"))
+
+    fun create(content: String): Memo {
+        val body = json.encodeToString(CreateBody(content))
+        return json.decodeFromString(request("POST", "/api/v1/memos", body))
+    }
+
+    fun update(id: String, content: String): Memo {
+        val body = json.encodeToString(CreateBody(content))
+        return json.decodeFromString(request("PATCH", "/api/v1/memos/$id", body, updateMask = "content"))
+    }
+
+    fun delete(id: String) {
+        request("DELETE", "/api/v1/memos/$id")
+    }
+
+    // kotlinx needs a type for CreateBody; a tiny dedicated class avoids
+    // leaking unrelated fields into the request body.
+    @Serializable
+    private data class CreateBody(val content: String, val visibility: String = "PRIVATE")
+
+    private fun request(method: String, path: String, body: String? = null, updateMask: String? = null): String {
+        val headers = buildMap {
+            put("Authorization", "Bearer $token")
+            if (updateMask != null) put("X-Update-Mask", updateMask)
+            if (body != null) put("Content-Type", "application/json")
+        }
+        val resp = sender.send(HttpRequest(method, server.trimEnd('/') + path, headers, body))
+        if (resp.code !in 200..299) throw ApiException(resp.code, errorMessage(resp.code, resp.body))
+        return resp.body
+    }
+
+    private fun errorMessage(code: Int, text: String): String {
+        val message = try {
+            Json.parseToJsonElement(text).jsonObject["message"]?.jsonPrimitive?.content
+        } catch (_: Exception) {
+            null
+        }
+        return message ?: "HTTP $code"
+    }
+}
+
+/** Server URL + PAT in the app-private files dir. Sandbox protects it; no backup. */
+class Settings private constructor(private val file: File) {
+    val server: String? get() = props().getProperty("server")?.takeIf { it.isNotEmpty() }
+    val token: String? get() = props().getProperty("token")?.takeIf { it.isNotEmpty() }
+
+    fun save(server: String, token: String) {
+        val p = Properties().apply {
+            setProperty("server", server.trim().trimEnd('/'))
+            setProperty("token", token.trim())
+        }
+        file.writer().use { p.store(it, null) }
+        file.setReadable(false, false)
+        file.setReadable(true, true)
+        file.setWritable(false, false)
+        file.setWritable(true, true)
+    }
+
+    fun clear() = file.delete()
+
+    private fun props(): Properties {
+        val p = Properties()
+        if (file.exists()) file.inputStream().use { p.load(it) }
+        return p
+    }
+
+    companion object {
+        fun forDir(dir: File) = Settings(File(dir, "config.properties"))
+    }
+}
+
+/** Validates and normalizes a user-entered server URL. */
+fun normalizeServer(raw: String): String? {
+    val s = raw.trim().trimEnd('/')
+    if (!s.startsWith("https://") && !s.startsWith("http://")) return null
+    val rest = s.substringAfter("://")
+    if (rest.isEmpty() || rest.contains('/') || rest.contains(' ')) return null
+    return s
+}
