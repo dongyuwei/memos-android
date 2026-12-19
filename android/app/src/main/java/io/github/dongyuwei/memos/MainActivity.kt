@@ -265,6 +265,7 @@ private fun MemoEditScreen(
     onError: (String) -> Unit,
 ) {
     var draft by remember { mutableStateOf(existing?.memo?.content ?: "") }
+    var editing by remember { mutableStateOf(existing == null) } // existing memos open rendered
     val vm: ListViewModel = viewModel()
     val state by vm.state.collectAsStateWithLifecycle()
 
@@ -273,30 +274,74 @@ private fun MemoEditScreen(
             TopAppBar(
                 title = { Text(if (existing == null) "新备忘" else "备忘") },
                 actions = {
-                    TextButton(onClick = onDone) { Text(if (existing == null) "取消" else "返回") }
-                    TextButton(
-                        enabled = !state.busy,
-                        onClick = {
-                            vm.save(store, settings, existing, draft) { r ->
-                                when (r) {
-                                    SaveResult.Saved -> onDone()
-                                    is SaveResult.DraftSaved -> {
-                                        onError("服务器连不上，已存为本地草稿，联网后点“同步”上传")
-                                        onDone()
+                    if (editing) {
+                        if (existing != null) {
+                            TextButton(onClick = { draft = existing.memo.content; editing = false }) { Text("取消") }
+                        } else {
+                            TextButton(onClick = onDone) { Text("取消") }
+                        }
+                        TextButton(
+                            enabled = !state.busy,
+                            onClick = {
+                                vm.save(store, settings, existing, draft) { r ->
+                                    when (r) {
+                                        SaveResult.Saved -> if (existing != null) {
+                                            editing = false
+                                        } else onDone()
+                                        is SaveResult.DraftSaved -> {
+                                            onError("服务器连不上，已存为本地草稿，联网后点“同步”上传")
+                                            onDone()
+                                        }
+                                        is SaveResult.Failed -> onError(r.message)
                                     }
-                                    is SaveResult.Failed -> onError(r.message)
                                 }
-                            }
-                        },
-                    ) { Text(if (state.busy) "保存中…" else "保存") }
+                            },
+                        ) { Text(if (state.busy) "保存中…" else "保存") }
+                    } else {
+                        TextButton(onClick = { editing = true }) { Text("编辑") }
+                        TextButton(onClick = onDone) { Text("返回") }
+                    }
                 },
             )
         },
     ) { padding ->
-        OutlinedTextField(
-            value = draft, onValueChange = { draft = it },
-            modifier = Modifier.padding(padding).fillMaxSize().padding(8.dp),
-            label = { Text("Markdown 原文") },
-        )
+        if (editing) {
+            OutlinedTextField(
+                value = draft, onValueChange = { draft = it },
+                modifier = Modifier.padding(padding).fillMaxSize().padding(8.dp),
+                label = { Text("Markdown 原文") },
+            )
+        } else {
+            RenderedMarkdown(draft, Modifier.padding(padding).fillMaxSize())
+        }
     }
+}
+
+/** Markwon renders into a TextView inside a ScrollView; links stay tappable. */
+@Composable
+private fun RenderedMarkdown(markdown: String, modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    val markwon = remember {
+        io.noties.markwon.Markwon.builder(context)
+            .usePlugin(io.noties.markwon.ext.tables.TablePlugin.create(context))
+            .build()
+    }
+    androidx.compose.ui.viewinterop.AndroidView(
+        modifier = modifier,
+        factory = {
+            val tv = android.widget.TextView(context).apply {
+                textSize = 16f
+                setPadding(48, 32, 48, 32)
+                movementMethod = android.text.method.LinkMovementMethod.getInstance()
+            }
+            android.widget.ScrollView(context).apply {
+                addView(tv)
+                isFillViewport = true
+            }
+        },
+        update = {
+            (it as android.widget.ScrollView).getChildAt(0)
+                .let { tv -> (tv as android.widget.TextView).apply { markwon.setMarkdown(this, markdown) } }
+        },
+    )
 }
