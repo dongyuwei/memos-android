@@ -82,5 +82,7 @@ dependencies {
   implementation(libs.markwon.core)
   implementation(libs.markwon.tables)
   debugImplementation(libs.androidx.compose.ui.tooling)
+  implementation(libs.markwon.core)
+  implementation(libs.markwon.tables)
   testImplementation(libs.junit)
 }

@@ -237,69 +237,113 @@ private fun MemoEditScreen(
     onDone: () -> Unit,
     onError: (String) -> Unit,
 ) {
-    var content by remember { mutableStateOf<String?>(null) }
+    var original by remember { mutableStateOf<String?>(null) } // loaded from server
+    var draft by remember { mutableStateOf("") }
+    var editing by remember { mutableStateOf(memoId == null) } // new memo starts in edit mode
     var busy by remember { mutableStateOf(true) }
     val scope = rememberCoroutineScope()
 
     androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
-        if (content == null && !busy) {
-            if (memoId != null) {
-                busy = true
-                scope.launch {
-                    try {
-                        content = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                            MemosApi(settings.server!!, settings.token!!).get(memoId).content
-                        }
-                    } catch (e: Exception) {
-                        onError("加载失败：${e.message}")
-                        onDone()
+        if (original == null && memoId != null) {
+            busy = true
+            scope.launch {
+                try {
+                    val c = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        MemosApi(settings.server!!, settings.token!!).get(memoId).content
                     }
-                    busy = false
+                    original = c
+                    draft = c
+                } catch (e: Exception) {
+                    onError("加载失败：${e.message}")
+                    onDone()
                 }
-            } else {
-                content = ""
                 busy = false
             }
         }
     }
 
-    if (busy || content == null) {
-        Text(if (memoId != null) "加载中…" else "", Modifier.padding(16.dp))
+    if (busy || original == null) {
+        Text("加载中…", Modifier.padding(16.dp))
         return
     }
 
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text(if (memoId != null) "编辑备忘" else "新备忘") },
+                title = { Text(if (memoId != null) "备忘" else "新备忘") },
                 actions = {
-                    TextButton(
-                        enabled = !busy,
-                        onClick = {
-                            val c = content!!
-                            busy = true
-                            scope.launch {
-                                try {
-                                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                                        val api = MemosApi(settings.server!!, settings.token!!)
-                                        if (memoId != null) api.update(memoId, c) else api.create(c)
+                    if (editing) {
+                        if (memoId != null) {
+                            TextButton(onClick = { draft = original!!; editing = false }) { Text("取消") }
+                        }
+                        TextButton(
+                            enabled = !busy,
+                            onClick = {
+                                busy = true
+                                scope.launch {
+                                    try {
+                                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                            val api = MemosApi(settings.server!!, settings.token!!)
+                                            if (memoId != null) api.update(memoId, draft) else api.create(draft)
+                                        }
+                                        if (memoId != null) {
+                                            original = draft
+                                            editing = false
+                                            busy = false
+                                        } else {
+                                            onDone()
+                                        }
+                                    } catch (e: Exception) {
+                                        onError("保存失败：${e.message}")
+                                        busy = false
                                     }
-                                    onDone()
-                                } catch (e: Exception) {
-                                    onError("保存失败：${e.message}")
-                                    busy = false
                                 }
-                            }
-                        },
-                    ) { Text(if (busy) "保存中…" else "保存") }
+                            },
+                        ) { Text(if (busy) "保存中…" else "保存") }
+                    } else {
+                        TextButton(onClick = { editing = true }) { Text("编辑") }
+                    }
                 },
             )
         },
     ) { padding ->
-        OutlinedTextField(
-            value = content!!, onValueChange = { content = it },
-            modifier = Modifier.padding(padding).fillMaxSize().padding(8.dp),
-            label = { Text("Markdown 原文") },
-        )
+        if (editing) {
+            OutlinedTextField(
+                value = draft, onValueChange = { draft = it },
+                modifier = Modifier.padding(padding).fillMaxSize().padding(8.dp),
+                label = { Text("Markdown 原文") },
+            )
+        } else {
+            RenderedMarkdown(original!!, Modifier.padding(padding).fillMaxSize())
+        }
     }
+}
+
+/** Markwon renders into a TextView inside a ScrollView; Compose drives scrolling. */
+@androidx.compose.runtime.Composable
+private fun RenderedMarkdown(markdown: String, modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    val markwon = remember {
+        io.noties.markwon.Markwon.builder(context)
+            .usePlugin(io.noties.markwon.ext.tables.TablePlugin.create(context))
+            .build()
+    }
+    androidx.compose.ui.viewinterop.AndroidView(
+        modifier = modifier,
+        factory = {
+            val tv = android.widget.TextView(context).apply {
+                textSize = 16f
+                setPadding(48, 32, 48, 32)
+                movementMethod = android.text.method.LinkMovementMethod.getInstance()
+            }
+            android.widget.ScrollView(context).apply {
+                addView(tv)
+                isFillViewport = true
+            }
+        },
+        update = {
+            (it as android.widget.ScrollView).getChildAt(0)
+                .let { tv -> (tv as android.widget.TextView).apply { markwon.setMarkdown(this, markdown) } }
+        },
+    )
 }
