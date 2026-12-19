@@ -1,0 +1,81 @@
+package io.github.dongyuwei.memos
+
+import androidx.test.core.app.ApplicationProvider
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
+class MemoStoreTest {
+    private lateinit var store: MemoStore
+
+    @Before
+    fun setup() {
+        store = MemoStore(ApplicationProvider.getApplicationContext())
+    }
+
+    private fun memo(id: String, content: String, update: String = "", create: String = update) =
+        Memo(name = "memos/$id", content = content, updateTime = update, createTime = create)
+
+    @Test
+    fun ordersByUpdateTimeThenCreateTime() {
+        store.upsert(memo("a", "x", "2026-01-01T00:00:00Z"))
+        store.upsert(memo("b", "y", "2026-03-01T00:00:00Z"))
+        store.upsert(memo("c", "z", "2026-03-01T00:00:00Z", create = "2026-02-01T00:00:00Z"))
+        store.upsert(memo("d", "w", "2026-03-01T00:00:00Z", create = "2026-02-15T00:00:00Z"))
+        assertEquals(listOf("b", "d", "c", "a"), store.list().map { it.id })
+    }
+
+    @Test
+    fun draftsSortFirst() {
+        store.upsert(memo("a", "x", "2026-01-01T00:00:00Z"))
+        val draftId = store.insertDraft("local note")
+        assertEquals(listOf(draftId, "a"), store.list().map { it.id })
+        assertTrue(store.list().first().isDraft)
+    }
+
+    @Test
+    fun searchRequiresAllKeywordsAndMatchesCaseInsensitively() {
+        store.upsert(memo("a", "Hello World foo"))
+        store.upsert(memo("b", "hello bar"))
+        assertEquals(listOf("a"), store.search(listOf("hello", "foo")).map { it.id })
+        assertEquals(emptyList<String>(), store.search(listOf("hello", "missing")).map { it.id })
+        assertEquals(listOf("a"), store.search(listOf("HELLO", "Foo")).map { it.id })
+    }
+
+    @Test
+    fun searchEscapesLikeWildcards() {
+        store.upsert(memo("a", "100% sure"))
+        store.upsert(memo("b", "100x sure"))
+        // "%" must match literally, not as SQL wildcard.
+        assertEquals(listOf("a"), store.search(listOf("100%")).map { it.id })
+        assertEquals(listOf("a"), store.search(listOf("%")).map { it.id })
+        assertEquals(emptyList<String>(), store.search(listOf("100x_")).map { it.id })
+    }
+
+    @Test
+    fun offlineDraftMarksPendingAndKeepsServerId() {
+        store.upsert(memo("srv1", "original", "2026-01-01T00:00:00Z"))
+        store.saveOfflineDraft("srv1", "edited offline")
+        val local = store.get("srv1")!!
+        assertEquals("edited offline", local.memo.content)
+        assertTrue(local.isDraft)
+        assertEquals(listOf("srv1"), store.drafts().map { it.id })
+    }
+
+    @Test
+    fun adoptAfterCreateReplacesLocalRow() {
+        val localId = store.insertDraft("note")
+        store.adoptAfterCreate(localId, memo("srv9", "note", "2026-01-02T00:00:00Z"))
+        assertNull(store.get(localId))
+        val adopted = store.get("srv9")!!
+        assertEquals(STATE_SYNCED, adopted.state)
+        assertEquals(emptyList<String>(), store.drafts().map { it.id })
+    }
+}

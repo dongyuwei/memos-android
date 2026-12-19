@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The memos server is user-configured, so the host cannot be pinned here.
+     Cleartext is permitted globally and the setup screen warns about http;
+     https is recommended (tailscale serve gives a real certificate). -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>

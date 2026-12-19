@@ -17,7 +17,7 @@ class ApiTest {
     @Test
     fun listUsesV1RouteAndBearerAuth() = runBlocking {
         respond = HttpResponse(200, """{"memos":[{"name":"memos/abc","content":"hi","updateTime":"2026-01-02T03:04:05Z","visibility":"PRIVATE","futureField":1}]}""")
-        val memos = api().list()
+        val memos = api().list().memos
         val req = lastReq!!
         assertEquals("GET", req.method)
         assertEquals("http://host:5230/api/v1/memos?page_size=200", req.url) // trailing slash trimmed

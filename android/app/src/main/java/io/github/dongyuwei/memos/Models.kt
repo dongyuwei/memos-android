@@ -16,4 +16,7 @@ data class Memo(
 }
 
 @Serializable
-data class ListMemosResponse(val memos: List<Memo> = emptyList())
+data class ListMemosResponse(
+    val memos: List<Memo> = emptyList(),
+    val nextPageToken: String = "",
+)

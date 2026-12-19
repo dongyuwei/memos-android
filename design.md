@@ -15,13 +15,16 @@
 |------|------|
 | 第一步 | 连接设置（服务器地址 + PAT）→ 备忘列表 → 新建/查看/编辑（原始 Markdown）/删除 |
 | 第二步 | 详情页渲染 Markdown（Markwon）；点"编辑"切回原文编辑框 |
+| 第三步 | 本地化：启动拉最近 20 条入 SQLite；"同步"按钮推送草稿+分页拉全量；离线保存草稿手动上传；多关键词 AND 模糊搜索（本地缓存） |
 
 ### 1.2 非目标（本期不做）
 
-- 附件上传、图片粘贴、标签、 reactions、搜索、离线缓存。
+- 附件上传、图片粘贴、标签、reactions。
+- 远程图片渲染（Markdown 里的 ![](url)）：需引 Coil，等有附件功能或实际图片备忘时再加；静态图片届时落 filesDir/images/。
+- 服务端全文搜索：目前只搜本地缓存（同步后可搜全量已缓存内容）。
 - 多账号 / 多服务器切换（配置只存一组）。
 - 可见性（PUBLIC/PRIVATE）选择：创建时默认 PRIVATE，后续需要再加。
-- 增量同步、冲突处理：每次进入列表全量拉取。
+- 增量同步、冲突处理：同步=全量拉取覆盖缓存；离线编辑的草稿以本地内容为准上传（后写覆盖）。
 
 ---
 
@@ -98,6 +101,16 @@ memos-android/
 
 ViewModel 状态直接放各 Screen 的顶层 `remember`/`collect` 里，不建独立的 ViewModel 层——只有列表和编辑两个页面，各管各的。
 
+## 4A. 本地存储与同步（第三步）
+
+- **SQLite**（框架自带，零依赖），`memos` 表字段镜像 memos 的 `content/visibility/create_time/update_time` + 本地 `state`（`synced`/`draft`）。不复制 memos 完整 schema——只走 REST，用不上 users/spaces/reactions 等表。
+- **排序**：草稿置顶，其后按 `update_time DESC`，同值按 `create_time DESC`。
+- **启动**：拉最近 20 条入缓存；失败则直接显示缓存（离线可用）。
+- **同步按钮**：先上传所有草稿（本地 `local_` 前缀 → POST 创建并换服务器 id；服务器 id → PATCH），再分页（page_size=200 + page_token）拉全量入库。
+- **离线草稿**：保存遇 IOException（网络类错误）自动落本地标 `draft`；服务端拒绝（ApiException）如实报错不落草稿。手动点"同步"上传。
+- **搜索**：空格分词，每个关键词 `content LIKE %kw%`（大小写不敏感），SQL AND 组合；关键词里的 `%` `_` 转义按字面匹配。
+- 上限（ponytail 注记）：服务器侧删除的备忘不会从缓存消失，直到手动清库；草稿冲突是后写覆盖。
+
 ## 5. UI
 
 - **设置**：首屏无配置时显示，输入服务器地址、PAT，"测试连接"即 `GET /api/v1/memos?page_size=1`。
@@ -118,6 +131,7 @@ ViewModel 状态直接放各 Screen 的顶层 `remember`/`collect` 里，不建�
 | 请求形状 | JDK 内置 `com.sun.net.httpserver.HttpServer` 起假服务器，跑真实 `Api.kt` | 路径 `/api/v1/...`、方法、`Authorization: Bearer` 头、**扁平 JSON 体**（防回退到 0.29.1 会静默丢数据的嵌套 `"memo":{...}`）、PATCH 带 `X-Update-Mask: content` |
 | 响应解析 | 实测真实响应存 fixture | 列表 `memos/[]`、错误体 `{"code":5}`、404 映射 |
 | 配置读写 | 临时目录 | 存取往返、无配置返回 null |
+| 本地存储 | Robolectric（真实 SQLite） | 排序（update→create）、草稿置顶、AND 搜索、LIKE 通配符转义、离线草稿标记、创建后换 id |
 
 ### 6.2 手动冒烟（不进 CI）
 
@@ -130,7 +144,7 @@ ViewModel 状态直接放各 Screen 的顶层 `remember`/`collect` 里，不建�
 | 面 | 处置 |
 |---|---|
 | PAT 存储 | app 私有目录 properties 文件（沙箱保护）+ `allowBackup=false`。不引加密库：密钥同在 keystore，防同一批攻击者，收益≈0 |
-| PAT 传输 | **默认禁止明文流量（Android 默认，不放宽），只允许 https**。`http://` 地址在配置页明确警告：仅当走 Tailscale（WireGuard IP 层加密）时可用，推荐 `tailscale serve` 拿真证书转 https |
+| PAT 传输 | 服务器地址由用户输入，无法用 networkSecurityConfig 按域名限制，因此**全局允许明文 + 配置页 http 警告**（模拟器实测：不放宽则 http 服务器直接连不上）。推荐 https（`tailscale serve` 一行拿真证书） |
 | 渲染 XSS | Markwon 不启用 raw-HTML 扩展；无 WebView |
 | Token 泄漏 | 全链路不打印 token，异常信息不含 Authorization 头 |
 | PAT 权限 | memos PAT 无 scope 细分＝账号全权。建议为本 App 单独建 PAT，泄露时单独吊销 |

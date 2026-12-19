@@ -63,6 +63,9 @@ android {
     compose = true
     buildConfig = true
   }
+  testOptions {
+    unitTests.isIncludeAndroidResources = true
+  }
   packaging {
     resources.excludes += setOf("META-INF/*.version", "META-INF/DEPENDENCIES")
   }
@@ -85,4 +88,6 @@ dependencies {
   implementation(libs.markwon.core)
   implementation(libs.markwon.tables)
   testImplementation(libs.junit)
+  testImplementation(libs.robolectric)
+  testImplementation(libs.androidx.test.core)
 }

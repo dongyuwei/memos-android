@@ -6,15 +6,15 @@ import androidx.activity.compose.setContent
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -27,6 +27,8 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -34,48 +36,48 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val settings = Settings.forDir(filesDir)
+        val store = MemoStore(applicationContext)
         setContent {
             MaterialTheme {
-                val context = LocalContext.current
                 var screen by remember {
                     mutableStateOf(if (settings.server != null && settings.token != null) Screen.List else Screen.Setup)
                 }
-                var reloads by remember { mutableStateOf(0) }
                 val snackbar = remember { SnackbarHostState() }
                 val scope = rememberCoroutineScope()
                 Scaffold(snackbarHost = { SnackbarHost(snackbar) }) { padding ->
                     Column(Modifier.padding(padding).fillMaxSize()) {
                         when (val s = screen) {
-                            Screen.Setup -> SetupScreen(settings) {
-                                screen = Screen.List
-                                reloads++
-                            }
-                            Screen.List -> androidx.compose.runtime.key(reloads) { MemoListScreen(
+                            Screen.Setup -> SetupScreen(settings) { screen = Screen.List }
+                            Screen.List -> MemoListScreen(
+                                store = store,
                                 settings = settings,
                                 onError = { scope.launch { snackbar.showSnackbar(it) } },
-                                onOpen = { id -> screen = Screen.Memo(id) },
+                                onOpen = { local -> screen = Screen.Memo(local) },
                                 onNew = { screen = Screen.Memo(null) },
                                 onResetConfig = {
                                     settings.clear()
                                     screen = Screen.Setup
                                 },
-                            ) }
+                            )
                             is Screen.Memo -> MemoEditScreen(
+                                store = store,
                                 settings = settings,
-                                memoId = s.id,
-                                onDone = { screen = Screen.List; reloads++ },
+                                existing = s.local,
+                                onDone = { screen = Screen.List },
                                 onError = { scope.launch { snackbar.showSnackbar(it) } },
                             )
                         }
@@ -89,11 +91,11 @@ class MainActivity : ComponentActivity() {
 private sealed interface Screen {
     data object Setup : Screen
     data object List : Screen
-    data class Memo(val id: String?) : Screen
+    data class Memo(val local: LocalMemo?) : Screen
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
-@androidx.compose.runtime.Composable
+@Composable
 private fun SetupScreen(settings: Settings, onConnected: () -> Unit) {
     var server by remember { mutableStateOf(settings.server ?: "") }
     var token by remember { mutableStateOf(settings.token ?: "") }
@@ -109,7 +111,7 @@ private fun SetupScreen(settings: Settings, onConnected: () -> Unit) {
         )
         if (server.startsWith("http://")) {
             Text(
-                "⚠ 明文 http：内容和你输入 PAT 都不加密。仅在 Tailscale 等加密链路下使用，推荐 tailscale serve 转 https。",
+                "⚠ 明文 http：内容和 Access Token 不加密。仅在 Tailscale 等加密链路下使用，推荐 tailscale serve 转 https。",
                 color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall,
             )
         }
@@ -129,9 +131,7 @@ private fun SetupScreen(settings: Settings, onConnected: () -> Unit) {
                 busy = true
                 scope.launch {
                     try {
-                        val memos = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                            MemosApi(s, token.trim()).list(pageSize = 1)
-                        }
+                        withContext(Dispatchers.IO) { MemosApi(s, token.trim()).list(pageSize = 1) }
                         settings.save(s, token.trim())
                         onConnected()
                     } catch (e: Exception) {
@@ -146,70 +146,91 @@ private fun SetupScreen(settings: Settings, onConnected: () -> Unit) {
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
-@androidx.compose.runtime.Composable
+@Composable
 private fun MemoListScreen(
+    store: MemoStore,
     settings: Settings,
     onError: (String) -> Unit,
-    onOpen: (String) -> Unit,
+    onOpen: (LocalMemo) -> Unit,
     onNew: () -> Unit,
     onResetConfig: () -> Unit,
 ) {
     val vm: ListViewModel = viewModel()
     val state by vm.state.collectAsStateWithLifecycle()
-    var confirmDelete by remember { mutableStateOf<Memo?>(null) }
-    val scope = rememberCoroutineScope()
+    var query by remember { mutableStateOf("") }
+    var searchRows by remember { mutableStateOf<List<LocalMemo>?>(null) }
+    var confirmDelete by remember { mutableStateOf<LocalMemo?>(null) }
 
-    fun doDelete(memo: Memo) {
-        scope.launch {
-            try {
-                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                    MemosApi(settings.server!!, settings.token!!).delete(memo.id)
-                }
-            } catch (e: Exception) {
-                onError("删除失败：${e.message}")
-            }
-            vm.load(settings, onError)
-        }
+    LaunchedEffect(Unit) { vm.boot(store, settings) }
+
+    // Keyword search over the local cache; empty query falls back to the list.
+    LaunchedEffect(query, state.rows) {
+        val kws = query.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+        searchRows = if (kws.isEmpty()) null
+        else withContext(Dispatchers.IO) { store.search(kws) }
     }
 
-    androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
-        vm.load(settings, onError)
-    }
+    val rows = searchRows ?: state.rows
 
     Scaffold(
         topBar = {
             TopAppBar(
                 title = { Text("memos · ${settings.server?.substringAfter("://") ?: ""}") },
                 actions = {
-                    TextButton(onClick = { vm.load(settings, onError) }) { Text("刷新") }
+                    TextButton(enabled = !state.busy, onClick = { vm.refresh(store, settings) }) { Text("刷新") }
+                    TextButton(enabled = !state.busy, onClick = { vm.syncAll(store, settings) }) {
+                        Text(if (state.busy) "同步中…" else "同步")
+                    }
                     TextButton(onClick = onResetConfig) { Text("设置") }
                 },
             )
         },
         floatingActionButton = { FloatingActionButton(onClick = onNew) { Text("+") } },
     ) { padding ->
-        when {
-            state.loading && state.memos.isEmpty() ->
-                Text("加载中…", Modifier.padding(padding).padding(16.dp))
-            state.error != null && state.memos.isEmpty() ->
-                Text(state.error!!, Modifier.padding(padding).padding(16.dp), color = MaterialTheme.colorScheme.error)
-            else -> LazyColumn(Modifier.padding(padding).fillMaxSize(), contentPadding = androidx.compose.foundation.layout.PaddingValues(8.dp)) {
-                items(state.memos, key = { it.id }) { memo ->
+        Column(Modifier.padding(padding).fillMaxSize()) {
+            OutlinedTextField(
+                value = query, onValueChange = { query = it },
+                label = { Text("搜索（空格分词，全部包含）") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+            )
+            state.error?.let {
+                Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp))
+            }
+            if (rows.isEmpty()) {
+                Text(
+                    if (query.isNotBlank()) "没有匹配 ${query.trim().split(Regex("\\s+")).size} 个关键词的备忘"
+                    else "暂无备忘，点 + 新建",
+                    Modifier.padding(16.dp),
+                )
+            }
+            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(8.dp)) {
+                items(rows, key = { it.id }) { local ->
                     Card(
                         Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp)
-                            .clickable { onOpen(memo.id) },
+                            .clickable { onOpen(local) },
                     ) {
                         Column(Modifier.padding(12.dp)) {
                             Text(
-                                memo.content.lineSequence().firstOrNull()?.take(120)?.ifBlank { "（空）" } ?: "（空）",
-                                style = MaterialTheme.typography.bodyLarge, fontFamily = FontFamily.Monospace,
+                                local.memo.content.lineSequence().firstOrNull()?.take(120)?.ifBlank { "（空）" } ?: "（空）",
+                                style = MaterialTheme.typography.bodyLarge,
                             )
-                            Spacer(Modifier.width(4.dp))
-                            Text(
-                                memo.updateTime.take(16).replace('T', ' ') + if (memo.visibility == "PRIVATE") " · 私密" else "",
-                                style = MaterialTheme.typography.bodySmall,
-                            )
-                            TextButton(onClick = { confirmDelete = memo }) {
+                            Row {
+                                Text(
+                                    local.memo.updateTime.take(16).replace('T', ' ') +
+                                        if (local.memo.visibility == "PRIVATE") " · 私密" else "",
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                                if (local.isDraft) {
+                                    Text(
+                                        " · 草稿未上传",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.tertiary,
+                                    )
+                                }
+                            }
+                            TextButton(onClick = { confirmDelete = local }) {
                                 Text("删除", color = MaterialTheme.colorScheme.error)
                             }
                         }
@@ -219,131 +240,63 @@ private fun MemoListScreen(
         }
     }
 
-    confirmDelete?.let { memo ->
-        androidx.compose.material3.AlertDialog(
+    confirmDelete?.let { local ->
+        AlertDialog(
             onDismissRequest = { confirmDelete = null },
-            confirmButton = { TextButton(onClick = { confirmDelete = null; doDelete(memo) }) { Text("删除") } },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmDelete = null
+                    vm.delete(store, settings, local) { r -> if (r is SaveResult.Failed) onError(r.message) }
+                }) { Text("删除") }
+            },
             dismissButton = { TextButton(onClick = { confirmDelete = null }) { Text("取消") } },
-            text = { Text("删除这条备忘？") },
+            text = { Text(if (local.isDraft) "删除这条本地草稿？" else "删除这条备忘？服务器上的也会删除。") },
         )
     }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
-@androidx.compose.runtime.Composable
+@Composable
 private fun MemoEditScreen(
+    store: MemoStore,
     settings: Settings,
-    memoId: String?,
+    existing: LocalMemo?,
     onDone: () -> Unit,
     onError: (String) -> Unit,
 ) {
-    var original by remember { mutableStateOf<String?>(null) } // loaded from server
-    var draft by remember { mutableStateOf("") }
-    var editing by remember { mutableStateOf(memoId == null) } // new memo starts in edit mode
-    var busy by remember { mutableStateOf(true) }
-    val scope = rememberCoroutineScope()
-
-    androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
-        if (original == null && memoId != null) {
-            busy = true
-            scope.launch {
-                try {
-                    val c = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                        MemosApi(settings.server!!, settings.token!!).get(memoId).content
-                    }
-                    original = c
-                    draft = c
-                } catch (e: Exception) {
-                    onError("加载失败：${e.message}")
-                    onDone()
-                }
-                busy = false
-            }
-        }
-    }
-
-    if (busy || original == null) {
-        Text("加载中…", Modifier.padding(16.dp))
-        return
-    }
+    var draft by remember { mutableStateOf(existing?.memo?.content ?: "") }
+    val vm: ListViewModel = viewModel()
+    val state by vm.state.collectAsStateWithLifecycle()
 
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text(if (memoId != null) "备忘" else "新备忘") },
+                title = { Text(if (existing == null) "新备忘" else "备忘") },
                 actions = {
-                    if (editing) {
-                        if (memoId != null) {
-                            TextButton(onClick = { draft = original!!; editing = false }) { Text("取消") }
-                        }
-                        TextButton(
-                            enabled = !busy,
-                            onClick = {
-                                busy = true
-                                scope.launch {
-                                    try {
-                                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                                            val api = MemosApi(settings.server!!, settings.token!!)
-                                            if (memoId != null) api.update(memoId, draft) else api.create(draft)
-                                        }
-                                        if (memoId != null) {
-                                            original = draft
-                                            editing = false
-                                            busy = false
-                                        } else {
-                                            onDone()
-                                        }
-                                    } catch (e: Exception) {
-                                        onError("保存失败：${e.message}")
-                                        busy = false
+                    TextButton(onClick = onDone) { Text(if (existing == null) "取消" else "返回") }
+                    TextButton(
+                        enabled = !state.busy,
+                        onClick = {
+                            vm.save(store, settings, existing, draft) { r ->
+                                when (r) {
+                                    SaveResult.Saved -> onDone()
+                                    is SaveResult.DraftSaved -> {
+                                        onError("服务器连不上，已存为本地草稿，联网后点“同步”上传")
+                                        onDone()
                                     }
+                                    is SaveResult.Failed -> onError(r.message)
                                 }
-                            },
-                        ) { Text(if (busy) "保存中…" else "保存") }
-                    } else {
-                        TextButton(onClick = { editing = true }) { Text("编辑") }
-                    }
+                            }
+                        },
+                    ) { Text(if (state.busy) "保存中…" else "保存") }
                 },
             )
         },
     ) { padding ->
-        if (editing) {
-            OutlinedTextField(
-                value = draft, onValueChange = { draft = it },
-                modifier = Modifier.padding(padding).fillMaxSize().padding(8.dp),
-                label = { Text("Markdown 原文") },
-            )
-        } else {
-            RenderedMarkdown(original!!, Modifier.padding(padding).fillMaxSize())
-        }
+        OutlinedTextField(
+            value = draft, onValueChange = { draft = it },
+            modifier = Modifier.padding(padding).fillMaxSize().padding(8.dp),
+            label = { Text("Markdown 原文") },
+        )
     }
-}
-
-/** Markwon renders into a TextView inside a ScrollView; Compose drives scrolling. */
-@androidx.compose.runtime.Composable
-private fun RenderedMarkdown(markdown: String, modifier: Modifier = Modifier) {
-    val context = LocalContext.current
-    val markwon = remember {
-        io.noties.markwon.Markwon.builder(context)
-            .usePlugin(io.noties.markwon.ext.tables.TablePlugin.create(context))
-            .build()
-    }
-    androidx.compose.ui.viewinterop.AndroidView(
-        modifier = modifier,
-        factory = {
-            val tv = android.widget.TextView(context).apply {
-                textSize = 16f
-                setPadding(48, 32, 48, 32)
-                movementMethod = android.text.method.LinkMovementMethod.getInstance()
-            }
-            android.widget.ScrollView(context).apply {
-                addView(tv)
-                isFillViewport = true
-            }
-        },
-        update = {
-            (it as android.widget.ScrollView).getChildAt(0)
-                .let { tv -> (tv as android.widget.TextView).apply { markwon.setMarkdown(this, markdown) } }
-        },
-    )
 }

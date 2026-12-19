@@ -57,8 +57,11 @@ class MemosApi(
     // server-side but keeps the request identical to the curl-verified shape.
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
-    fun list(pageSize: Int = 200): List<Memo> =
-        json.decodeFromString<ListMemosResponse>(request("GET", "/api/v1/memos?page_size=$pageSize")).memos
+    fun list(pageSize: Int = 200, pageToken: String? = null): ListMemosResponse {
+        val path = StringBuilder("/api/v1/memos?page_size=$pageSize")
+        if (!pageToken.isNullOrEmpty()) path.append("&page_token=").append(java.net.URLEncoder.encode(pageToken, "UTF-8"))
+        return json.decodeFromString(request("GET", path.toString()))
+    }
 
     fun get(id: String): Memo =
         json.decodeFromString(request("GET", "/api/v1/memos/$id"))
