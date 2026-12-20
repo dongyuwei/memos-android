@@ -1,6 +1,7 @@
 # memos-android
 
 A small Android client for [memos](https://github.com/usememos/memos) notes. Kotlin + Jetpack Compose, no HTTP library, one screen at a time: connect, list, write.
+API tested with memos version 0.29.1, commit 5f194da7d3f71a428b437898cdfd073c66a3df38.
 
 ## Features
 

@@ -8,3 +8,6 @@
 - JVM/Gradle 下载依赖同理不走 proxychains4：用 `-Dhttp.proxyHost=127.0.0.1 -Dhttp.proxyPort=8010 -Dhttps.proxyHost=127.0.0.1 -Dhttps.proxyPort=8010`（本机 brook 客户端在 127.0.0.1:8010 提供 HTTP 代理，1080 为 socks5；JVM 代理属性不支持 socks5）。
 - 走同一代理的等价手段（socks5://127.0.0.1:1080）优先级：原生代理参数 > 环境变量 > proxychains4。
 
+## memos info
+Note: my testing memos is Version: 0.29.1, Commit: 5f194da7d3f71a428b437898cdfd073c66a3df38.
+You can check the latest source code of memos at ../memos.
