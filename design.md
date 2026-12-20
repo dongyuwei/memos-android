@@ -106,7 +106,7 @@ ViewModel 状态直接放各 Screen 的顶层 `remember`/`collect` 里，不建�
 - **SQLite**（框架自带，零依赖），`memos` 表字段镜像 memos 的 `content/visibility/create_time/update_time` + 本地 `state`（`synced`/`draft`）。不复制 memos 完整 schema——只走 REST，用不上 users/spaces/reactions 等表。
 - **排序**：草稿置顶，其后按 `update_time DESC`，同值按 `create_time DESC`。
 - **启动**：拉最近 20 条入缓存；失败则直接显示缓存（离线可用）。
-- **同步按钮**：先上传所有草稿（本地 `local_` 前缀 → POST 创建并换服务器 id；服务器 id → PATCH），再分页（page_size=200 + page_token）收齐全量，整批一个事务写入（逐行 autocommit 实测慢 ~7 倍：2233 行写库 1.9s vs 0.27s；网络拉取不在事务内）；全量拉完后清理服务器已删除的行（仅 `synced`，草稿保留待上传）。
+- **同步按钮**：先上传所有草稿（本地 `local_` 前缀 → POST 创建并换服务器 id；服务器 id → PATCH），再分页（page_size=1000，即服务端 MaxPageSize，+ page_token）收齐全量，整批一个事务写入（逐行 autocommit 实测慢 ~7 倍：2233 行写库 1.9s vs 0.27s；网络拉取不在事务内）；全量拉完后清理服务器已删除的行（仅 `synced`，草稿保留待上传）。
 - **离线草稿**：保存遇 IOException（网络类错误）自动落本地标 `draft`；服务端拒绝（ApiException）如实报错不落草稿。手动点"同步"上传。
 - **搜索**：空格分词，每个关键词 `content LIKE %kw%`（大小写不敏感），SQL AND 组合；关键词里的 `%` `_` 转义按字面匹配。
 - 上限（ponytail 注记）：启动的 20 条窗口不清理已删除行（分不清“已删”和“窗口外”），服务器侧删除要靠手动“同步”全量对账才从缓存消失；草稿冲突是后写覆盖。

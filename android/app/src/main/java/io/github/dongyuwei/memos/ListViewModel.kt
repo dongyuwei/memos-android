@@ -81,7 +81,9 @@ class ListViewModel : ViewModel() {
                     val all = mutableListOf<Memo>()
                     var token: String? = null
                     do {
-                        val resp = api.list(pageSize = 200, pageToken = token)
+                        // 1000 = 服务端 MaxPageSize（多要会被钳制）：2233 条 12 请求 → 3，
+                        // 高 RTT 网络下省的是往返次数。
+                        val resp = api.list(pageSize = 1000, pageToken = token)
                         all += resp.memos
                         token = resp.nextPageToken.ifEmpty { null }
                     } while (token != null)
