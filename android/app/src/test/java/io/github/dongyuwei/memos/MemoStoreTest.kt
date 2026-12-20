@@ -2,6 +2,7 @@ package io.github.dongyuwei.memos
 
 import androidx.test.core.app.ApplicationProvider
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -83,6 +84,13 @@ class MemoStoreTest {
     }
 
     @Test
+    fun upsertAllWritesEveryRowAsSynced() {
+        store.upsertAll(listOf(memo("a", "x", "2026-01-01T00:00:00Z"), memo("b", "y", "2026-02-01T00:00:00Z")))
+        assertEquals(listOf("b", "a"), store.list().map { it.id }) // update_time DESC
+        assertTrue(store.list().all { it.state == STATE_SYNCED })
+    }
+
+    @Test
     fun adoptAfterCreateReplacesLocalRow() {
         val localId = store.insertDraft("note")
         store.adoptAfterCreate(localId, memo("srv9", "note", "2026-01-02T00:00:00Z"))
@@ -90,5 +98,26 @@ class MemoStoreTest {
         val adopted = store.get("srv9")!!
         assertEquals(STATE_SYNCED, adopted.state)
         assertEquals(emptyList<String>(), store.drafts().map { it.id })
+    }
+
+    @Test
+    fun pruneSyncedMissingRemovesServerDeletedRowsAndKeepsDrafts() {
+        store.upsert(memo("a", "x"))
+        store.upsert(memo("b", "y"))
+        val localId = store.insertDraft("local note")
+        store.saveOfflineDraft("b", "edited offline")
+        store.pruneSyncedMissing(listOf("b"))
+        assertNull(store.get("a")) // deleted on the server
+        assertEquals("edited offline", store.get("b")!!.memo.content) // unsent edit stays
+        assertNotNull(store.get(localId)) // local-only draft stays
+    }
+
+    @Test
+    fun pruneSyncedMissingWithEmptyListClearsSyncedRowsOnly() {
+        store.upsert(memo("a", "x"))
+        val localId = store.insertDraft("local note")
+        store.pruneSyncedMissing(emptyList())
+        assertNull(store.get("a"))
+        assertNotNull(store.get(localId))
     }
 }

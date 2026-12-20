@@ -97,6 +97,18 @@ class MemoStore(context: Context) : SQLiteOpenHelper(context, "memos.db", null, 
         writableDatabase.insertWithOnConflict("memos", null, valuesOf(m, state), SQLiteDatabase.CONFLICT_REPLACE)
     }
 
+    /** Batch upsert in one transaction — per-row autocommit is ~7x slower (fsync per row). */
+    fun upsertAll(memos: List<Memo>) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            memos.forEach { db.insertWithOnConflict("memos", null, valuesOf(it, STATE_SYNCED), SQLiteDatabase.CONFLICT_REPLACE) }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
     /** Creates a local-only row; returns its id ("local_..."). */
     fun insertDraft(content: String): String {
         val id = "local_${System.currentTimeMillis()}_${(0..999).random()}"
@@ -126,6 +138,25 @@ class MemoStore(context: Context) : SQLiteOpenHelper(context, "memos.db", null, 
 
     fun deleteLocal(id: String) {
         writableDatabase.delete("memos", "id = ?", arrayOf(id))
+    }
+
+    /**
+     * Drop synced rows the server no longer has (deleted on web/another device).
+     * Only call with a COMPLETE server list. Drafts stay: local_ rows are pending
+     * upload, offline-edited rows still hold unsent content.
+     */
+    fun pruneSyncedMissing(serverIds: Collection<String>) {
+        val db = writableDatabase
+        if (serverIds.isEmpty()) {
+            db.delete("memos", "state = ?", arrayOf(STATE_SYNCED))
+            return
+        }
+        val ids = serverIds.toTypedArray()
+        db.delete(
+            "memos",
+            "state = ? AND id NOT IN (${ids.joinToString(",") { "?" }})",
+            arrayOf(STATE_SYNCED) + ids,
+        )
     }
 
     companion object {

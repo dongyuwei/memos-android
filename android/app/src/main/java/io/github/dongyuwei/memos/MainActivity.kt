@@ -190,7 +190,6 @@ private fun MemoListScreen(
             TopAppBar(
                 title = { Text("memos · ${settings.server?.substringAfter("://") ?: ""}") },
                 actions = {
-                    TextButton(enabled = !state.busy, onClick = { vm.refresh(store, settings) }) { Text("刷新") }
                     TextButton(enabled = !state.busy, onClick = { vm.syncAll(store, settings) }) {
                         Text(if (state.busy) "同步中…" else "同步")
                     }
@@ -460,6 +459,8 @@ private fun RenderedMarkdown(markdown: String, modifier: Modifier = Modifier) {
             android.widget.TextView(context).apply {
                 textSize = 16f
                 setPadding(48, 32, 48, 32)
+                // 默认 TextView 不可选中（长按无选区），仅编辑态的 TextField 能选。
+                setTextIsSelectable(true)
                 movementMethod = android.text.method.LinkMovementMethod.getInstance()
             }
         },

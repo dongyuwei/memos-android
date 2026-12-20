@@ -10,7 +10,7 @@ API tested with memos version 0.29.1, commit 5f194da7d3f71a428b437898cdfd073c66a
 - **Full CRUD** against the memos REST API (`/api/v1`, tested with 0.29).
 - **Offline-first**: notes are cached in local SQLite; the app starts by pulling the 20 newest and works fine offline.
 - **Offline drafts**: saving without a connection stores the note locally, marked *draft*; the next manual sync uploads it.
-- **Sync** button: pushes pending drafts, then pulls everything into the cache.
+- **Sync** button: pushes pending drafts, pulls everything into the cache, and drops notes deleted on the server.
 - **Search**: space-separated keywords, all must match (SQL `AND`, case-insensitive substring) over the local cache.
 - **Sorting**: drafts first, then by update time, then create time.
 
@@ -28,6 +28,6 @@ CI (GitHub Actions, `.github/workflows/android.yml`) runs the unit tests and pub
 
 - Plaintext `http://` server URLs are allowed (with a warning) — fine over Tailscale, prefer `https://` otherwise (`tailscale serve` gives a real certificate).
 - The token is stored in the app's private files dir; backups are disabled.
-- Server-side deletions don't clear the local cache automatically; draft conflicts are last-write-wins.
+- Server-side deletions clear from the local cache on the next manual sync (the startup 20-note pull doesn't prune); draft conflicts are last-write-wins.
 
 See [design.md](design.md) for the full design (Chinese).
