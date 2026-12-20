@@ -159,7 +159,7 @@ ViewModel 状态直接放各 Screen 的顶层 `remember`/`collect` 里，不建�
 - 秘密变量前缀 `SAMADHI_` → `MEMOS_`；
 - 产物名 `memos-$VERSION.apk`，notes 里的 samadhi 文案替换。
 
-流程不变：master 推送 → 单测 + release 构建 + 按 run number 发 pre-release（可手动提为正式版）；PR 只构建。JDK 17，`android-36` + `build-tools;36.0.0`。
+流程不变：master 推送 → 单测 + release 构建 + 按 run number 发 pre-release（可手动提为正式版）；推 `v*` tag → 同一套构建流程但发**正式版** release（非 pre-release、latest、tag 即该 tag），这是切正式版的正道；PR 只构建。JDK 17，`android-36` + `build-tools;36.0.0`。
 
 ## 8. 已确认决策（2026-12-19）
 

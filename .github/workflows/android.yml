@@ -3,6 +3,9 @@
 # - Every push to master: unit tests, then a release build, published as a
 #   GitHub pre-release tagged v0.0.<run>. The title and notes name the commit;
 #   the notes also list the commits since the previous release tag.
+# - Every push of a v* tag: unit tests, then a release build, published as a
+#   STABLE (non-pre-release, latest) GitHub release under that tag. This is
+#   the supported way to cut a stable release; tag the commit you want.
 # - Pull request: unit tests and a release build, nothing published.
 #
 # To make a commit a stable release, no rebuild and no new run is needed:
@@ -21,6 +24,7 @@ name: Android
 on:
   push:
     branches: [master]
+    tags: ["v*"]
   pull_request:
     paths:
       - "android/**"
@@ -142,12 +146,16 @@ jobs:
           } >> "$GITHUB_ENV"
 
       # One place decides what this build is. On master it is a pre-release
-      # of one commit; on a pull request it is nothing that gets published.
+      # of one commit; on a v* tag it is a stable release under that tag;
+      # on a pull request it is nothing that gets published.
       - name: Decide the version
         run: |
           set -eu
           SHA="$(git rev-parse --short HEAD)"
-          if [[ "$GITHUB_REF" == "refs/heads/master" && "$GITHUB_EVENT_NAME" != "pull_request" ]]; then
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            TAG="${GITHUB_REF#refs/tags/}"
+            VERSION="${TAG#v}"
+          elif [[ "$GITHUB_REF" == "refs/heads/master" && "$GITHUB_EVENT_NAME" != "pull_request" ]]; then
             # A real version, not build-<sha>: GitHub only offers "Set as the
             # latest release" for tags that look like versions. The run
             # number makes it increase, so a later build can be the latest.
@@ -207,7 +215,14 @@ jobs:
           done
           CHANGELOG="$(git log --pretty=format:'- %s' "$RANGE" | head -n 30)"
 
-          NOTES="Pre-release built from commit ${SHA}.
+          KIND="Pre-release"
+          PRERELEASE=(--prerelease)
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            KIND="Release"
+            PRERELEASE=()
+            TITLE="$TAG: ${SUBJECT:-automated build}"
+          fi
+          NOTES="$KIND built from commit ${SHA}.
 
           Connect to a memos server (https preferred) with an access token on first launch."
           if [ -n "$CHANGELOG" ]; then
@@ -215,13 +230,18 @@ jobs:
           fi
 
           if gh release view "$TAG" --json tagName >/dev/null 2>&1; then
-            gh release delete "$TAG" --yes --cleanup-tag
+            # A re-run replaces the release; a pushed stable tag must survive.
+            if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+              gh release delete "$TAG" --yes
+            else
+              gh release delete "$TAG" --yes --cleanup-tag
+            fi
           fi
 
           gh release create "$TAG" "$APK" android/dist/SHA256SUMS \
             --title "$TITLE" \
             --notes "$NOTES" \
-            --prerelease
+            "${PRERELEASE[@]}"
 
       - name: Say where it is
         if: env.TAG != ''
