@@ -62,6 +62,25 @@ class ApiTest {
     private fun req() = lastReq!!
 
     @Test
+    fun attachmentEndpointsShape() = runBlocking {
+        respond = HttpResponse(200, """{"name":"attachments/att1","filename":"a.png","type":"image/png"}""")
+        val att = api().createAttachment("a.png", "image/png", byteArrayOf(1, 2, 3))
+        assertEquals("att1", att.id)
+        assertEquals("POST", req().method)
+        assertEquals("http://host:5230/api/v1/attachments", req().url)
+        // bytes 走 proto-JSON 的 base64：[1,2,3] -> "AQID"
+        assertEquals("""{"filename":"a.png","type":"image/png","content":"AQID"}""", req().body)
+        respond = HttpResponse(200, "{}")
+        api().setMemoAttachments("abc", listOf(Attachment(name = "attachments/att1")))
+        assertEquals("PATCH", req().method)
+        assertEquals("http://host:5230/api/v1/memos/abc/attachments", req().url)
+        assertEquals("""{"attachments":[{"name":"attachments/att1"}]}""", req().body)
+        api().deleteAttachment("att1")
+        assertEquals("DELETE", req().method)
+        assertEquals("http://host:5230/api/v1/attachments/att1", req().url)
+    }
+
+    @Test
     fun errorBodyMessageSurfaces() {
         respond = HttpResponse(404, """{"code":5,"message":"memo not found","details":[]}""")
         val e = assertThrows(ApiException::class.java) { api().get("abc") }

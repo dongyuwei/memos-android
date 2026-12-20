@@ -7,6 +7,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.Base64
 import java.util.Properties
 
 class ApiException(val httpCode: Int, message: String) : Exception(message)
@@ -80,10 +81,37 @@ class MemosApi(
         request("DELETE", "/api/v1/memos/$id")
     }
 
+    /** 上传附件（base64 JSON，同 web 的 uploadService）。 */
+    fun createAttachment(filename: String, mime: String, bytes: ByteArray): Attachment {
+        val body = json.encodeToString(CreateAttachmentBody(filename, mime, Base64.getEncoder().encodeToString(bytes)))
+        return json.decodeFromString(request("POST", "/api/v1/attachments", body))
+    }
+
+    /** 整体覆盖备忘的附件列表（web 的 SetMemoAttachments）；增删排序都走它。 */
+    fun setMemoAttachments(memoId: String, attachments: List<Attachment>) {
+        request(
+            "PATCH", "/api/v1/memos/$memoId/attachments",
+            json.encodeToString(SetAttachmentsBody(attachments.map { AttachmentRef(it.name) })),
+        )
+    }
+
+    fun deleteAttachment(id: String) {
+        request("DELETE", "/api/v1/attachments/$id")
+    }
+
     // kotlinx needs a type for CreateBody; a tiny dedicated class avoids
     // leaking unrelated fields into the request body.
     @Serializable
     private data class CreateBody(val content: String, val visibility: String = "PRIVATE")
+
+    @Serializable
+    private data class CreateAttachmentBody(val filename: String, val type: String, val content: String)
+
+    @Serializable
+    private data class SetAttachmentsBody(val attachments: List<AttachmentRef>)
+
+    @Serializable
+    private data class AttachmentRef(val name: String)
 
     private fun request(method: String, path: String, body: String? = null, updateMask: String? = null): String {
         val headers = buildMap {

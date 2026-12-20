@@ -1,8 +1,11 @@
 package io.github.dongyuwei.memos
 
 import android.os.Bundle
+import android.provider.OpenableColumns
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -13,7 +16,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -34,6 +39,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
@@ -61,17 +67,18 @@ class MainActivity : ComponentActivity() {
                 Scaffold(snackbarHost = { SnackbarHost(snackbar) }) { padding ->
                     Column(Modifier.padding(padding).fillMaxSize()) {
                         when (val s = screen) {
-                            Screen.Setup -> SetupScreen(settings) { screen = Screen.List }
+                            Screen.Setup -> SetupScreen(
+                                settings = settings,
+                                onBack = { screen = Screen.List },
+                                onConnected = { screen = Screen.List },
+                            )
                             Screen.List -> MemoListScreen(
                                 store = store,
                                 settings = settings,
                                 onError = { scope.launch { snackbar.showSnackbar(it) } },
                                 onOpen = { local -> screen = Screen.Memo(local) },
                                 onNew = { screen = Screen.Memo(null) },
-                                onResetConfig = {
-                                    settings.clear()
-                                    screen = Screen.Setup
-                                },
+                                onOpenSettings = { screen = Screen.Setup },
                             )
                             is Screen.Memo -> MemoEditScreen(
                                 store = store,
@@ -96,7 +103,7 @@ private sealed interface Screen {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun SetupScreen(settings: Settings, onConnected: () -> Unit) {
+private fun SetupScreen(settings: Settings, onBack: () -> Unit, onConnected: () -> Unit) {
     var server by remember { mutableStateOf(settings.server ?: "") }
     var token by remember { mutableStateOf(settings.token ?: "") }
     var busy by remember { mutableStateOf(false) }
@@ -121,26 +128,32 @@ private fun SetupScreen(settings: Settings, onConnected: () -> Unit) {
             visualTransformation = PasswordVisualTransformation(),
             modifier = Modifier.fillMaxWidth(), singleLine = true,
         )
-        Button(
-            enabled = !busy,
-            onClick = {
-                val s = normalizeServer(server)
-                if (s == null) { error = "地址必须以 http:// 或 https:// 开头"; return@Button }
-                if (token.isBlank()) { error = "请输入 Access Token"; return@Button }
-                error = null
-                busy = true
-                scope.launch {
-                    try {
-                        withContext(Dispatchers.IO) { MemosApi(s, token.trim()).list(pageSize = 1) }
-                        settings.save(s, token.trim())
-                        onConnected()
-                    } catch (e: Exception) {
-                        error = "连接失败：${e.message}"
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(
+                enabled = !busy,
+                onClick = {
+                    val s = normalizeServer(server)
+                    if (s == null) { error = "地址必须以 http:// 或 https:// 开头"; return@Button }
+                    if (token.isBlank()) { error = "请输入 Access Token"; return@Button }
+                    error = null
+                    busy = true
+                    scope.launch {
+                        try {
+                            withContext(Dispatchers.IO) { MemosApi(s, token.trim()).list(pageSize = 1) }
+                            settings.save(s, token.trim())
+                            onConnected()
+                        } catch (e: Exception) {
+                            error = "连接失败：${e.message}"
+                        }
+                        busy = false
                     }
-                    busy = false
-                }
-            },
-        ) { Text(if (busy) "连接中…" else "连接") }
+                },
+            ) { Text(if (busy) "连接中…" else "连接") }
+            // 已有配置时才给返回（首次进入没有可回的列表）；不点“连接”直接返回则配置不变。
+            if (settings.server != null) {
+                TextButton(onClick = onBack) { Text("返回主界面") }
+            }
+        }
         error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
     }
 }
@@ -153,7 +166,7 @@ private fun MemoListScreen(
     onError: (String) -> Unit,
     onOpen: (LocalMemo) -> Unit,
     onNew: () -> Unit,
-    onResetConfig: () -> Unit,
+    onOpenSettings: () -> Unit,
 ) {
     val vm: ListViewModel = viewModel()
     val state by vm.state.collectAsStateWithLifecycle()
@@ -181,7 +194,7 @@ private fun MemoListScreen(
                     TextButton(enabled = !state.busy, onClick = { vm.syncAll(store, settings) }) {
                         Text(if (state.busy) "同步中…" else "同步")
                     }
-                    TextButton(onClick = onResetConfig) { Text("设置") }
+                    TextButton(onClick = onOpenSettings) { Text("设置") }
                 },
             )
         },
@@ -255,7 +268,6 @@ private fun MemoListScreen(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun MemoEditScreen(
     store: MemoStore,
@@ -266,58 +278,174 @@ private fun MemoEditScreen(
 ) {
     var draft by remember { mutableStateOf(existing?.memo?.content ?: "") }
     var editing by remember { mutableStateOf(existing == null) } // existing memos open rendered
+    // 编辑态的图片列表（仿 memos web：缩略图 + 删除 + 上下移动），保存时整体写回。
+    var attachments by remember { mutableStateOf(existing?.memo?.attachments.orEmpty()) }
+    var items by remember { mutableStateOf<List<ImgItem>>(attachments.map { ImgItem.Existing(it) }) }
+    var uploading by remember { mutableStateOf(false) }
     val vm: ListViewModel = viewModel()
     val state by vm.state.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val server = settings.server.orEmpty()
+    val token = settings.token.orEmpty()
+    val pickImages = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isNotEmpty()) {
+            items = items + uris.map { uri ->
+                val name = context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                    ?.use { c -> if (c.moveToFirst()) c.getString(0) else null } ?: "image"
+                ImgItem.Pending(uri, name, context.contentResolver.getType(uri) ?: "image/jpeg")
+            }
+        }
+    }
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text(if (existing == null) "新备忘" else "备忘") },
-                actions = {
-                    if (editing) {
-                        if (existing != null) {
-                            TextButton(onClick = { draft = existing.memo.content; editing = false }) { Text("取消") }
-                        } else {
-                            TextButton(onClick = onDone) { Text("取消") }
-                        }
-                        TextButton(
-                            enabled = !state.busy,
-                            onClick = {
-                                vm.save(store, settings, existing, draft) { r ->
-                                    when (r) {
-                                        SaveResult.Saved -> if (existing != null) {
-                                            editing = false
-                                        } else onDone()
-                                        is SaveResult.DraftSaved -> {
-                                            onError("服务器连不上，已存为本地草稿，联网后点“同步”上传")
-                                            onDone()
+    // 按钮行放在内容 Column 的首个子元素（sticky）：本机键盘弹出时 Scaffold 的
+    // topBar 会被 IME 压成 0 高度（实测 title/actions bounds 全 0），不可靠。
+    Column(Modifier.fillMaxSize()) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                if (existing == null) "新备忘" else "备忘",
+                style = MaterialTheme.typography.titleLarge,
+                modifier = Modifier.weight(1f).padding(start = 8.dp),
+            )
+            if (editing) {
+                TextButton(enabled = !state.busy && !uploading, onClick = { pickImages.launch(arrayOf("image/*")) }) { Text("图片") }
+                if (existing != null) {
+                    TextButton(onClick = {
+                        draft = existing.memo.content
+                        items = attachments.map { ImgItem.Existing(it) }
+                        editing = false
+                    }) { Text("取消") }
+                } else {
+                    TextButton(onClick = onDone) { Text("取消") }
+                }
+                TextButton(
+                    enabled = !state.busy && !uploading,
+                    onClick = {
+                        vm.save(store, settings, existing, draft) { r ->
+                            when (r) {
+                                is SaveResult.Saved -> {
+                                    val removed = existing?.memo?.attachments
+                                        ?.filterNot { a -> items.any { (it as? ImgItem.Existing)?.att?.name == a.name } }
+                                        .orEmpty()
+                                    if (items.isEmpty() && removed.isEmpty()) {
+                                        if (existing != null) editing = false else onDone()
+                                    } else {
+                                        uploading = true
+                                        scope.launch {
+                                            try {
+                                                val fresh = withContext(Dispatchers.IO) {
+                                                    val api = MemosApi(server, token)
+                                                    persistImages(api, r.memo.id, items, removed) { uri ->
+                                                        context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: ByteArray(0)
+                                                    }
+                                                    api.get(r.memo.id).also { store.upsert(it) }
+                                                }
+                                                // 查看模式立即用新附件列表，不用回列表刷新才看得见
+                                                attachments = fresh.attachments
+                                                if (existing != null) editing = false else onDone()
+                                            } catch (e: Exception) {
+                                                onError("图片保存失败：${e.message}")
+                                            }
+                                            uploading = false
                                         }
-                                        is SaveResult.Failed -> onError(r.message)
                                     }
                                 }
-                            },
-                        ) { Text(if (state.busy) "保存中…" else "保存") }
-                    } else {
-                        TextButton(onClick = { editing = true }) { Text("编辑") }
-                        TextButton(onClick = onDone) { Text("返回") }
-                    }
-                },
-            )
-        },
-    ) { padding ->
+                                is SaveResult.DraftSaved -> {
+                                    val n = items.count { it is ImgItem.Pending }
+                                    onError(
+                                        if (n > 0) "服务器连不上，已存为本地草稿；$n 张图片需联网后重新插入"
+                                        else "服务器连不上，已存为本地草稿，联网后点“同步”上传",
+                                    )
+                                    onDone()
+                                }
+                                is SaveResult.Failed -> onError(r.message)
+                                SaveResult.Deleted -> Unit // 编辑页不会收到
+                            }
+                        }
+                    },
+                ) { Text(if (state.busy || uploading) "保存中…" else "保存") }
+            } else {
+                TextButton(onClick = { editing = true }) { Text("编辑") }
+                TextButton(onClick = onDone) { Text("返回") }
+            }
+        }
         if (editing) {
             OutlinedTextField(
                 value = draft, onValueChange = { draft = it },
-                modifier = Modifier.padding(padding).fillMaxSize().padding(8.dp),
+                modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 8.dp),
                 label = { Text("Markdown 原文") },
             )
+            // 图片列表在正文下面（同 memos web）。
+            if (items.isNotEmpty()) {
+                Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 8.dp)) {
+                    items.forEachIndexed { i, item ->
+                        ImgRow(
+                            item = item, index = i, count = items.size,
+                            server = server, token = token,
+                            onUp = {
+                                val l = items.toMutableList()
+                                val t = l[i - 1]; l[i - 1] = l[i]; l[i] = t
+                                items = l
+                            },
+                            onDown = {
+                                if (i < items.size - 1) {
+                                    val l = items.toMutableList()
+                                    val t = l[i + 1]; l[i + 1] = l[i]; l[i] = t
+                                    items = l
+                                }
+                            },
+                            onRemove = { items = items.toMutableList().also { it.removeAt(i) } },
+                        )
+                    }
+                }
+            }
         } else {
-            RenderedMarkdown(draft, Modifier.padding(padding).fillMaxSize())
+            // 正文 + 附件图片：v0.29 的图片在 attachments 字段里，不在正文 markdown 中。
+            Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+                RenderedMarkdown(draft, Modifier.fillMaxWidth())
+                attachments
+                    .filter { it.type.startsWith("image/") }
+                    .forEach { att ->
+                        AttachmentImage(server, token, att, Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
+                    }
+            }
         }
     }
 }
 
-/** Markwon renders into a TextView inside a ScrollView; links stay tappable. */
+/** 编辑态的一行附件：缩略图 + 文件名 + 上移/下移/删除。 */
+@Composable
+private fun ImgRow(
+    item: ImgItem, index: Int, count: Int,
+    server: String, token: String,
+    onUp: () -> Unit, onDown: () -> Unit, onRemove: () -> Unit,
+) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        when (item) {
+            is ImgItem.Existing -> ThumbImage(server, token, item.att)
+            is ImgItem.Pending -> UriThumbImage(item.uri)
+        }
+        Text(
+            when (item) {
+                is ImgItem.Existing -> item.att.filename
+                is ImgItem.Pending -> item.name
+            },
+            style = MaterialTheme.typography.bodySmall, maxLines = 1,
+            modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
+        )
+        TextButton(enabled = index > 0, onClick = onUp) { Text("↑") }
+        TextButton(enabled = index < count - 1, onClick = onDown) { Text("↓") }
+        TextButton(onClick = onRemove) { Text("✕", color = MaterialTheme.colorScheme.error) }
+    }
+}
+
+/**
+ * Markwon 渲染进 TextView（滚动由外层 Compose Column 负责）；链接可点。
+ * 备忘的习惯是单回车即换行，而 markdown 把单个换行当空格——行尾补两个空格变成硬换行。
+ */
 @Composable
 private fun RenderedMarkdown(markdown: String, modifier: Modifier = Modifier) {
     val context = LocalContext.current
@@ -329,19 +457,16 @@ private fun RenderedMarkdown(markdown: String, modifier: Modifier = Modifier) {
     androidx.compose.ui.viewinterop.AndroidView(
         modifier = modifier,
         factory = {
-            val tv = android.widget.TextView(context).apply {
+            android.widget.TextView(context).apply {
                 textSize = 16f
                 setPadding(48, 32, 48, 32)
                 movementMethod = android.text.method.LinkMovementMethod.getInstance()
             }
-            android.widget.ScrollView(context).apply {
-                addView(tv)
-                isFillViewport = true
-            }
         },
-        update = {
-            (it as android.widget.ScrollView).getChildAt(0)
-                .let { tv -> (tv as android.widget.TextView).apply { markwon.setMarkdown(this, markdown) } }
+        update = { tv ->
+            (tv as android.widget.TextView).let { view ->
+                markwon.setMarkdown(view, markdown.replace("\n", "  \n"))
+            }
         },
     )
 }

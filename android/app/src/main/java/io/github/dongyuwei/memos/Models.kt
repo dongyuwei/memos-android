@@ -10,8 +10,20 @@ data class Memo(
     val visibility: String = "PRIVATE",
     val createTime: String = "",
     val updateTime: String = "",
+    val attachments: List<Attachment> = emptyList(),
 ) {
     /** "memos/abc" -> "abc". */
+    val id: String get() = name.substringAfterLast('/')
+}
+
+/** v0.29 起图片/文件在 attachments 里（不在正文 markdown），下载地址见 Images.kt。 */
+@Serializable
+data class Attachment(
+    val name: String = "", // "attachments/xxx"
+    val filename: String = "",
+    val type: String = "", // MIME，image/* 才渲染
+) {
+    /** "attachments/xxx" -> "xxx". */
     val id: String get() = name.substringAfterLast('/')
 }
 

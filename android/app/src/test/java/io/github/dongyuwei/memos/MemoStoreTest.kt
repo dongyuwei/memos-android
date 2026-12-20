@@ -70,6 +70,19 @@ class MemoStoreTest {
     }
 
     @Test
+    fun attachmentsRoundTrip() {
+        val atts = listOf(
+            Attachment(name = "attachments/abc123", filename = "截图 1.png", type = "image/png"),
+            Attachment(name = "attachments/def456", filename = "photo.jpg", type = "image/jpeg"),
+        )
+        store.upsert(memo("a", "x").copy(attachments = atts))
+        assertEquals(atts, store.get("a")!!.memo.attachments)
+        // 无附件的老行解析为空列表而不是崩溃
+        store.upsert(memo("b", "y"))
+        assertEquals(emptyList<Attachment>(), store.get("b")!!.memo.attachments)
+    }
+
+    @Test
     fun adoptAfterCreateReplacesLocalRow() {
         val localId = store.insertDraft("note")
         store.adoptAfterCreate(localId, memo("srv9", "note", "2026-01-02T00:00:00Z"))

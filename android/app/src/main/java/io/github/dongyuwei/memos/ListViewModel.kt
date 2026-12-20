@@ -17,7 +17,9 @@ data class ListState(
 )
 
 sealed interface SaveResult {
-    data object Saved : SaveResult
+    data class Saved(val memo: Memo) : SaveResult
+    /** 删除成功（没有 memo 可带）。 */
+    data object Deleted : SaveResult
     /** Server unreachable: kept locally, uploads on next manual sync. */
     data object DraftSaved : SaveResult
     data class Failed(val message: String) : SaveResult
@@ -97,13 +99,17 @@ class ListViewModel : ViewModel() {
             val result = withContext(Dispatchers.IO) {
                 try {
                     val api = api(settings)
-                    when {
-                        existing == null -> store.upsert(api.create(content))
-                        existing.isDraft && existing.id.startsWith("local_") ->
-                            store.adoptAfterCreate(existing.id, api.create(content))
-                        else -> store.upsert(api.update(existing.id, content))
+                    val memo = when {
+                        existing == null -> api.create(content)
+                        existing.isDraft && existing.id.startsWith("local_") -> api.create(content)
+                        else -> api.update(existing.id, content)
                     }
-                    SaveResult.Saved
+                    if (existing != null && existing.isDraft && existing.id.startsWith("local_")) {
+                        store.adoptAfterCreate(existing.id, memo)
+                    } else {
+                        store.upsert(memo)
+                    }
+                    SaveResult.Saved(memo)
                 } catch (e: IOException) {
                     // Trust boundary: only network failures become drafts; a
                     // server rejection (ApiException) must surface instead.
@@ -127,12 +133,12 @@ class ListViewModel : ViewModel() {
             val result = withContext(Dispatchers.IO) {
                 if (local.isDraft) {
                     store.deleteLocal(local.id)
-                    SaveResult.Saved
+                    SaveResult.Deleted
                 } else {
                     try {
                         api(settings).delete(local.id)
                         store.deleteLocal(local.id)
-                        SaveResult.Saved
+                        SaveResult.Deleted
                     } catch (e: IOException) {
                         SaveResult.Failed("删除需要联网")
                     } catch (e: Exception) {

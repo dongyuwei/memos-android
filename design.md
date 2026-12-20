@@ -20,7 +20,7 @@
 ### 1.2 非目标（本期不做）
 
 - 附件上传、图片粘贴、标签、reactions。
-- 远程图片渲染（Markdown 里的 ![](url)）：需引 Coil，等有附件功能或实际图片备忘时再加；静态图片届时落 filesDir/images/。
+- ~~远程图片渲染~~ 已实现（2026-12-20）：v0.29 的图片在 memo 的 `attachments` 字段里（不在正文 markdown），列表接口就会带回；客户端按 `/file/{attachment.name}/{filename}` + PAT 下载到 `filesDir/images/` 缓存（sha1(url) 命名）后用 Compose Image 显示，降采样长边 ≤1080，下载过离线可看。不引 Coil/Markwon image 插件。编辑态仿 memos web 管理图片：缩略图列表 + 删除 + 上下移动 + 系统选择器插入（`OpenMultipleDocuments`），保存时先 `POST /api/v1/attachments`（base64 JSON，同 web uploadService）上传新图，再 `PATCH /api/v1/memos/{id}/attachments` 整体覆盖列表，最后 `DELETE /api/v1/attachments/{id}` 清掉移除的。老笔记正文里内联的 `![](images/...)`（有道导入残留）服务器上并不存在（404），渲染为空白，不做处理。
 - 服务端全文搜索：目前只搜本地缓存（同步后可搜全量已缓存内容）。
 - 多账号 / 多服务器切换（配置只存一组）。
 - 可见性（PUBLIC/PRIVATE）选择：创建时默认 PRIVATE，后续需要再加。
@@ -40,7 +40,7 @@
 |------|------|------|
 | Compose BOM / Material3 | UI | 与 samadhi 相同版本目录 |
 | kotlinx-serialization-json | JSON | API 模型 + 请求体 |
-| Markwon (+ commonmark-tables) | 第二步的 Markdown 渲染 | 成熟的 view 库，经 `AndroidView` 嵌入 Compose。**不启用** raw-HTML 扩展，备忘内容里的 HTML 原样显示不执行 |
+| Markwon (+ commonmark-tables) | 第二步的 Markdown 渲染 | 成熟的 view 库，经 `AndroidView` 嵌入 Compose。**不启用** raw-HTML 扩展，备忘内容里的 HTML 原样显示不执行。渲染前把单个换行补成硬换行（行尾两空格），与 memos web 的“单回车即换行”一致 |
 | **无 HTTP 库** | — | `HttpURLConnection` 手写约 30 行，CRUD 五个端点够用，不引入 OkHttp/Retrofit |
 | **无 DataStore** | — | 配置只有两个字符串，直接存 app 私有目录的 properties 文件（沙箱内，root/adb 之外不可读） |
 
@@ -113,7 +113,7 @@ ViewModel 状态直接放各 Screen 的顶层 `remember`/`collect` 里，不建�
 
 ## 5. UI
 
-- **设置**：首屏无配置时显示，输入服务器地址、PAT，"测试连接"即 `GET /api/v1/memos?page_size=1`。
+- **设置**：首屏无配置时显示，输入服务器地址、PAT，“测试连接”即 `GET /api/v1/memos?page_size=1`。列表顶栏“设置”进入同一界面：预填已存内容（token 掩码显示），可“返回主界面”不改配置；改完点“连接”即覆盖保存。
 - **列表**：LazyColumn，倒序按 `updateTime`；下拉刷新；FAB 新建；条目显示内容前几行 + 时间，点击进入查看。
 - **查看**：Markwon 渲染（第一步阶段临时显示原文）。顶栏：编辑 / 删除。
 - **编辑**：`BasicTextField` 多行原文；保存 → PATCH，取消即丢弃。第二步的"查看/编辑切换"就是同一页面的两种显示模式。

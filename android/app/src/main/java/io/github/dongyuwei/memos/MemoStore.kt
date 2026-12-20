@@ -5,6 +5,7 @@ import android.content.Context
 import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import kotlinx.serialization.json.Json
 
 const val STATE_SYNCED = "synced"
 const val STATE_DRAFT = "draft" // local-only or edited while offline; upload pending
@@ -20,7 +21,7 @@ data class LocalMemo(val memo: Memo, val state: String) {
  * (content/visibility/create_time/update_time) plus a local `state`; the full
  * memos schema is out of scope because access is REST-only.
  */
-class MemoStore(context: Context) : SQLiteOpenHelper(context, "memos.db", null, 1) {
+class MemoStore(context: Context) : SQLiteOpenHelper(context, "memos.db", null, 2) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
             """CREATE TABLE memos (
@@ -29,14 +30,18 @@ class MemoStore(context: Context) : SQLiteOpenHelper(context, "memos.db", null, 
                 visibility TEXT NOT NULL DEFAULT 'PRIVATE',
                 create_time TEXT NOT NULL DEFAULT '',
                 update_time TEXT NOT NULL DEFAULT '',
-                state TEXT NOT NULL DEFAULT '$STATE_SYNCED'
+                state TEXT NOT NULL DEFAULT '$STATE_SYNCED',
+                attachments TEXT NOT NULL DEFAULT ''
             )"""
         )
     }
 
-    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        // v1 -> v2: 附件列表（JSON 字符串）。
+        if (oldVersion < 2) db.execSQL("ALTER TABLE memos ADD COLUMN attachments TEXT NOT NULL DEFAULT ''")
+    }
 
-    private val columns = "id, content, visibility, create_time, update_time, state"
+    private val columns = "id, content, visibility, create_time, update_time, state, attachments"
 
     private fun row(c: Cursor) = LocalMemo(
         Memo(
@@ -45,6 +50,7 @@ class MemoStore(context: Context) : SQLiteOpenHelper(context, "memos.db", null, 
             visibility = c.getString(2),
             createTime = c.getString(3),
             updateTime = c.getString(4),
+            attachments = parseAttachments(c.getString(6)),
         ),
         c.getString(5),
     )
@@ -84,6 +90,7 @@ class MemoStore(context: Context) : SQLiteOpenHelper(context, "memos.db", null, 
         put("create_time", m.createTime)
         put("update_time", m.updateTime)
         put("state", state)
+        put("attachments", json.encodeToString(m.attachments))
     }
 
     fun upsert(m: Memo, state: String = STATE_SYNCED) {
@@ -119,5 +126,14 @@ class MemoStore(context: Context) : SQLiteOpenHelper(context, "memos.db", null, 
 
     fun deleteLocal(id: String) {
         writableDatabase.delete("memos", "id = ?", arrayOf(id))
+    }
+
+    companion object {
+        private val json = Json { ignoreUnknownKeys = true }
+
+        /** 空串/坏 JSON 都当无附件，不让一条脏数据弄崩整个列表。 */
+        fun parseAttachments(s: String): List<Attachment> =
+            if (s.isEmpty()) emptyList()
+            else runCatching { json.decodeFromString<List<Attachment>>(s) }.getOrDefault(emptyList())
     }
 }
