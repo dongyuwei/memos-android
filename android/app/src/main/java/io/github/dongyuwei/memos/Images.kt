@@ -1,9 +1,14 @@
 package io.github.dongyuwei.memos
 
+import android.content.ContentValues
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.provider.MediaStore
+import android.provider.OpenableColumns
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -17,6 +22,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -26,6 +32,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.net.HttpURLConnection
@@ -74,11 +81,13 @@ fun decodeScaled(f: File, maxDim: Int = 1080): Bitmap? {
 
 /**
  * 附件图片：先下载到 filesDir/images 缓存（下载过离线也能看），再显示。
- * 加载失败只占一行小字，不阻塞正文。ponytail: 每张图常驻内存直到页面销毁，
+ * 加载失败只占一行小字，不阻塞正文。长按保存原图到系统相册。
+ * ponytail: 每张图常驻内存直到页面销毁，
  * 备忘图片量级（个位数/条）够用，真卡了再换 LazyColumn + 按需解码。
  */@Composable
-fun AttachmentImage(server: String, token: String, att: Attachment, modifier: Modifier = Modifier) {
+fun AttachmentImage(server: String, token: String, att: Attachment, modifier: Modifier = Modifier, onSaved: (String) -> Unit = {}) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var bitmap by remember(att.name) { mutableStateOf<Bitmap?>(null) }
     var failed by remember(att.name) { mutableStateOf(false) }
     LaunchedEffect(att.name) {
@@ -92,10 +101,17 @@ fun AttachmentImage(server: String, token: String, att: Attachment, modifier: Mo
     }
     val b = bitmap
     if (b != null) {
+        val file = File(context.filesDir, "images/${sha1Hex(attachmentUrl(server, att))}")
         Image(
             bitmap = b.asImageBitmap(),
             contentDescription = att.filename,
-            modifier = modifier.fillMaxWidth().aspectRatio(b.width.toFloat() / b.height.toFloat()),
+            modifier = modifier.fillMaxWidth().aspectRatio(b.width.toFloat() / b.height.toFloat())
+                .combinedClickable(onClick = {}, interactionSource = null, indication = null, onLongClick = {
+                    scope.launch {
+                        val ok = withContext(Dispatchers.IO) { saveToGallery(context, file, att) }
+                        onSaved(if (ok) "已保存到相册" else "保存失败")
+                    }
+                }),
             contentScale = ContentScale.FillWidth,
         )
     } else if (failed) {
@@ -106,6 +122,24 @@ fun AttachmentImage(server: String, token: String, att: Attachment, modifier: Mo
             modifier = modifier.padding(horizontal = 12.dp, vertical = 4.dp),
         )
     }
+}
+
+/** 长按保存：把缓存的原图复制进系统相册 Pictures/memos（MediaStore 插入，无需存储权限）。 */
+fun saveToGallery(context: Context, f: File, att: Attachment): Boolean = runCatching {
+    val values = ContentValues().apply {
+        put(MediaStore.Images.Media.DISPLAY_NAME, att.filename.ifBlank { "memos_${System.currentTimeMillis()}.jpg" })
+        put(MediaStore.Images.Media.MIME_TYPE, att.type.ifBlank { "image/jpeg" })
+        put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/memos")
+    }
+    val uri = context.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+    uri != null && context.contentResolver.openOutputStream(uri)?.use { out -> f.inputStream().use { it.copyTo(out) } } != null
+}.getOrDefault(false)
+
+/** 从 content uri 解析显示名和 MIME（图片选择器、分享进来都用）。 */
+fun pendingItem(context: Context, uri: Uri): ImgItem.Pending {
+    val name = context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+        ?.use { c -> if (c.moveToFirst()) c.getString(0) else null } ?: "image"
+    return ImgItem.Pending(uri, name, context.contentResolver.getType(uri) ?: "image/jpeg")
 }
 
 /** 编辑态的一条图片：已在服务器（Existing）或待上传（Pending，系统选择器刚选）。 */

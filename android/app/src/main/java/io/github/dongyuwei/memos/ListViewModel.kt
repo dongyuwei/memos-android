@@ -35,10 +35,11 @@ class ListViewModel : ViewModel() {
     private fun emit(store: MemoStore, error: String? = null) =
         _state.update { it.copy(rows = store.list(), busy = false, error = error) }
 
-    /** First launch of the list screen: pull the 20 newest, fall back to cache. */
+    /** First launch of the list screen: render the local cache right away, then pull the 20 newest. */
     fun boot(store: MemoStore, settings: Settings) {
         if (booted) return
         booted = true
+        emit(store) // 先显示本地缓存，不等网络；刷新失败时这些行也保留
         refresh(store, settings)
     }
 

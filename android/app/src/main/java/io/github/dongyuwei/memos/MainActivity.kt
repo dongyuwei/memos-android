@@ -1,7 +1,9 @@
 package io.github.dongyuwei.memos
 
+import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
-import android.provider.OpenableColumns
+import android.os.Parcelable
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -57,10 +59,17 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         val settings = Settings.forDir(filesDir)
         val store = MemoStore(applicationContext)
+        val shared = sharedContent(intent)
         setContent {
             MaterialTheme {
                 var screen by remember {
-                    mutableStateOf(if (settings.server != null && settings.token != null) Screen.List else Screen.Setup)
+                    mutableStateOf(
+                        when {
+                            settings.server == null || settings.token == null -> Screen.Setup
+                            shared != null -> Screen.Memo(null, shared) // 分享进来：新备忘编辑页预填
+                            else -> Screen.List
+                        }
+                    )
                 }
                 val snackbar = remember { SnackbarHostState() }
                 val scope = rememberCoroutineScope()
@@ -84,6 +93,7 @@ class MainActivity : ComponentActivity() {
                                 store = store,
                                 settings = settings,
                                 existing = s.local,
+                                share = s.share,
                                 onDone = { screen = Screen.List },
                                 onError = { scope.launch { snackbar.showSnackbar(it) } },
                             )
@@ -98,7 +108,20 @@ class MainActivity : ComponentActivity() {
 private sealed interface Screen {
     data object Setup : Screen
     data object List : Screen
-    data class Memo(val local: LocalMemo?) : Screen
+    data class Memo(val local: LocalMemo?, val share: ShareContent? = null) : Screen
+}
+
+/** 别的 app 分享进来的内容（ACTION_SEND）：文字 + 图片，合到同一条备忘。 */
+data class ShareContent(val text: String, val uris: List<Uri>)
+
+/** EXTRA_TEXT 文字 + EXTRA_STREAM 图片（单图或 ArrayList 多图；多图常走 Serializable 通道存，所以用 getParcelableArrayListExtra 取）。 */
+@Suppress("DEPRECATION")
+internal fun sharedContent(intent: Intent): ShareContent? {
+    if (intent.action != Intent.ACTION_SEND) return null
+    val text = intent.getStringExtra(Intent.EXTRA_TEXT).orEmpty()
+    val uris = intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)
+        ?: listOfNotNull(intent.getParcelableExtra<Parcelable>(Intent.EXTRA_STREAM) as? Uri)
+    return if (text.isEmpty() && uris.isEmpty()) null else ShareContent(text, uris)
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -272,29 +295,27 @@ private fun MemoEditScreen(
     store: MemoStore,
     settings: Settings,
     existing: LocalMemo?,
+    share: ShareContent?,
     onDone: () -> Unit,
     onError: (String) -> Unit,
 ) {
-    var draft by remember { mutableStateOf(existing?.memo?.content ?: "") }
+    val context = LocalContext.current
+    var draft by remember { mutableStateOf(existing?.memo?.content ?: share?.text.orEmpty()) }
     var editing by remember { mutableStateOf(existing == null) } // existing memos open rendered
     // 编辑态的图片列表（仿 memos web：缩略图 + 删除 + 上下移动），保存时整体写回。
     var attachments by remember { mutableStateOf(existing?.memo?.attachments.orEmpty()) }
-    var items by remember { mutableStateOf<List<ImgItem>>(attachments.map { ImgItem.Existing(it) }) }
+    // 分享进来的图片直接当待上传项，和选择器选的同走保存流程。
+    var items by remember {
+        mutableStateOf(attachments.map { ImgItem.Existing(it) } + share?.uris.orEmpty().map { pendingItem(context, it) })
+    }
     var uploading by remember { mutableStateOf(false) }
     val vm: ListViewModel = viewModel()
     val state by vm.state.collectAsStateWithLifecycle()
-    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val server = settings.server.orEmpty()
     val token = settings.token.orEmpty()
     val pickImages = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
-        if (uris.isNotEmpty()) {
-            items = items + uris.map { uri ->
-                val name = context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
-                    ?.use { c -> if (c.moveToFirst()) c.getString(0) else null } ?: "image"
-                ImgItem.Pending(uri, name, context.contentResolver.getType(uri) ?: "image/jpeg")
-            }
-        }
+        items = items + uris.map { pendingItem(context, it) }
     }
 
     // 按钮行放在内容 Column 的首个子元素（sticky）：本机键盘弹出时 Scaffold 的
@@ -408,7 +429,7 @@ private fun MemoEditScreen(
                 attachments
                     .filter { it.type.startsWith("image/") }
                     .forEach { att ->
-                        AttachmentImage(server, token, att, Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
+                        AttachmentImage(server, token, att, Modifier.padding(horizontal = 8.dp, vertical = 4.dp), onSaved = onError)
                     }
             }
         }
