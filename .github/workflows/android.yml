@@ -50,11 +50,12 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Set up JDK 17
+      - name: Set up JDK 21
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: "17"
+          # Robolectric needs Java 21 to run tests on API 36 (targetSdk).
+          java-version: "21"
 
       - name: Set up Gradle cache
         uses: gradle/actions/setup-gradle@v4
@@ -99,11 +100,12 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Set up JDK 17
+      - name: Set up JDK 21
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: "17"
+          # Robolectric needs Java 21 to run tests on API 36 (targetSdk).
+          java-version: "21"
 
       - name: Set up Gradle cache
         uses: gradle/actions/setup-gradle@v4
