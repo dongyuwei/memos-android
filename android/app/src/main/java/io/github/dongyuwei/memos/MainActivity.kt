@@ -4,26 +4,35 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.os.Parcelable
+import android.util.TypedValue
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.MaterialTheme
@@ -31,9 +40,11 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -43,11 +54,16 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.Dispatchers
@@ -61,7 +77,7 @@ class MainActivity : ComponentActivity() {
         val store = MemoStore(applicationContext)
         val shared = sharedContent(intent)
         setContent {
-            MaterialTheme {
+            MemosTheme {
                 var screen by remember {
                     mutableStateOf(
                         when {
@@ -73,8 +89,9 @@ class MainActivity : ComponentActivity() {
                 }
                 val snackbar = remember { SnackbarHostState() }
                 val scope = rememberCoroutineScope()
-                Scaffold(snackbarHost = { SnackbarHost(snackbar) }) { padding ->
-                    Column(Modifier.padding(padding).fillMaxSize()) {
+                // 系统栏 insets 交给各页面自己处理：设置页的渐变要顶到状态栏底下。
+                Scaffold(snackbarHost = { SnackbarHost(snackbar) }) {
+                    Column(Modifier.fillMaxSize()) {
                         when (val s = screen) {
                             Screen.Setup -> SetupScreen(
                                 settings = settings,
@@ -132,52 +149,86 @@ private fun SetupScreen(settings: Settings, onBack: () -> Unit, onConnected: () 
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
-    Column(Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text("连接 memos 服务器", style = MaterialTheme.typography.headlineSmall)
-        OutlinedTextField(
-            value = server, onValueChange = { server = it },
-            label = { Text("服务器地址，如 https://host:5230") },
-            modifier = Modifier.fillMaxWidth(), singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-        )
-        if (server.startsWith("http://")) {
+    val cs = MaterialTheme.colorScheme
+    Box(
+        Modifier.fillMaxSize()
+            .background(Brush.verticalGradient(listOf(cs.primaryContainer.copy(alpha = 0.6f), cs.background, cs.background))),
+        contentAlignment = Alignment.TopCenter,
+    ) {
+        Column(
+            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).systemBarsPadding()
+                .padding(horizontal = 24.dp, vertical = 48.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            // 品牌标记：圆角色块 + M，不额外塞图片资源。
+            Surface(color = cs.primary, shape = RoundedCornerShape(22.dp), modifier = Modifier.size(60.dp)) {
+                Box(contentAlignment = Alignment.Center) {
+                    Text(
+                        "M", style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold),
+                        color = cs.onPrimary,
+                    )
+                }
+            }
+            Spacer(Modifier.height(18.dp))
+            Text("memos", style = MaterialTheme.typography.headlineMedium)
             Text(
-                "⚠ 明文 http：内容和 Access Token 不加密。仅在 Tailscale 等加密链路下使用，推荐 tailscale serve 转 https。",
-                color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall,
+                if (settings.server == null) "连接到你的 memos 服务器" else "修改服务器地址与 Access Token",
+                style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant,
+                modifier = Modifier.padding(top = 6.dp),
             )
-        }
-        OutlinedTextField(
-            value = token, onValueChange = { token = it },
-            label = { Text("Access Token (memos_pat_...)") },
-            visualTransformation = PasswordVisualTransformation(),
-            modifier = Modifier.fillMaxWidth(), singleLine = true,
-        )
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(
-                enabled = !busy,
-                onClick = {
-                    val s = normalizeServer(server)
-                    if (s == null) { error = "地址必须以 http:// 或 https:// 开头"; return@Button }
-                    if (token.isBlank()) { error = "请输入 Access Token"; return@Button }
-                    error = null
-                    busy = true
-                    scope.launch {
-                        try {
-                            withContext(Dispatchers.IO) { MemosApi(s, token.trim()).list(pageSize = 1) }
-                            settings.save(s, token.trim())
-                            onConnected()
-                        } catch (e: Exception) {
-                            error = "连接失败：${e.message}"
-                        }
-                        busy = false
+            Spacer(Modifier.height(28.dp))
+            Surface(color = cs.surfaceContainerLowest, shape = RoundedCornerShape(28.dp), modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                    OutlinedTextField(
+                        value = server, onValueChange = { server = it },
+                        label = { Text("服务器地址，如 https://host:5230") },
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.fillMaxWidth(), singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                    )
+                    if (server.startsWith("http://")) {
+                        Notice(
+                            "⚠ 明文 http：内容和 Access Token 不加密。仅在 Tailscale 等加密链路下使用，推荐 tailscale serve 转 https。",
+                            cs.errorContainer, cs.onErrorContainer,
+                        )
                     }
-                },
-            ) { Text(if (busy) "连接中…" else "连接") }
-            // 已有配置时才给返回（首次进入没有可回的列表）；不点“连接”直接返回则配置不变。
-            if (settings.server != null) {
-                TextButton(onClick = onBack) { Text("返回主界面") }
+                    OutlinedTextField(
+                        value = token, onValueChange = { token = it },
+                        label = { Text("Access Token (memos_pat_...)") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.fillMaxWidth(), singleLine = true,
+                    )
+                    error?.let { Notice(it, cs.errorContainer, cs.onErrorContainer) }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Button(
+                            enabled = !busy,
+                            onClick = {
+                                val s = normalizeServer(server)
+                                if (s == null) { error = "地址必须以 http:// 或 https:// 开头"; return@Button }
+                                if (token.isBlank()) { error = "请输入 Access Token"; return@Button }
+                                error = null
+                                busy = true
+                                scope.launch {
+                                    try {
+                                        withContext(Dispatchers.IO) { MemosApi(s, token.trim()).list(pageSize = 1) }
+                                        settings.save(s, token.trim())
+                                        onConnected()
+                                    } catch (e: Exception) {
+                                        error = "连接失败：${e.message}"
+                                    }
+                                    busy = false
+                                }
+                            },
+                            modifier = Modifier.weight(1f).height(48.dp),
+                        ) { Text(if (busy) "连接中…" else "连接") }
+                        // 已有配置时才给返回（首次进入没有可回的列表）；不点“连接”直接返回则配置不变。
+                        if (settings.server != null) {
+                            TextButton(onClick = onBack) { Text("返回主界面") }
+                        }
+                    }
+                }
             }
         }
-        error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
     }
 }
 
@@ -196,6 +247,7 @@ private fun MemoListScreen(
     var query by remember { mutableStateOf("") }
     var searchRows by remember { mutableStateOf<List<LocalMemo>?>(null) }
     var confirmDelete by remember { mutableStateOf<LocalMemo?>(null) }
+    val cs = MaterialTheme.colorScheme
 
     LaunchedEffect(Unit) { vm.boot(store, settings) }
 
@@ -211,7 +263,17 @@ private fun MemoListScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("memos · ${settings.server?.substringAfter("://") ?: ""}") },
+                title = {
+                    Column {
+                        Text("memos", style = MaterialTheme.typography.titleLarge)
+                        Text(
+                            settings.server?.substringAfter("://").orEmpty(),
+                            style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = cs.background),
                 actions = {
                     TextButton(enabled = !state.busy, onClick = { vm.syncAll(store, settings) }) {
                         Text(if (state.busy) "同步中…" else "同步")
@@ -220,55 +282,49 @@ private fun MemoListScreen(
                 },
             )
         },
-        floatingActionButton = { FloatingActionButton(onClick = onNew) { Text("+") } },
+        floatingActionButton = {
+            FloatingActionButton(onClick = onNew, shape = RoundedCornerShape(20.dp)) {
+                Text("+", style = MaterialTheme.typography.headlineMedium)
+            }
+        },
     ) { padding ->
         Column(Modifier.padding(padding).fillMaxSize()) {
             OutlinedTextField(
                 value = query, onValueChange = { query = it },
                 label = { Text("搜索（空格分词，全部包含）") },
                 singleLine = true,
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+                shape = RoundedCornerShape(percent = 50),
+                trailingIcon = {
+                    if (query.isNotEmpty()) {
+                        TextButton(onClick = { query = "" }) {
+                            Text("✕", style = MaterialTheme.typography.titleMedium, color = cs.onSurfaceVariant)
+                        }
+                    }
+                },
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
             )
             state.error?.let {
-                Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp))
+                Notice(it, cs.errorContainer, cs.onErrorContainer, Modifier.padding(horizontal = 12.dp, vertical = 4.dp))
             }
             if (rows.isEmpty()) {
-                Text(
-                    if (query.isNotBlank()) "没有匹配 ${query.trim().split(Regex("\\s+")).size} 个关键词的备忘"
-                    else "暂无备忘，点 + 新建",
-                    Modifier.padding(16.dp),
-                )
-            }
-            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(8.dp)) {
-                items(rows, key = { it.id }) { local ->
-                    Card(
-                        Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp)
-                            .clickable { onOpen(local) },
-                    ) {
-                        Column(Modifier.padding(12.dp)) {
-                            Text(
-                                local.memo.content.lineSequence().firstOrNull()?.take(120)?.ifBlank { "（空）" } ?: "（空）",
-                                style = MaterialTheme.typography.bodyLarge,
-                            )
-                            Row {
-                                Text(
-                                    local.memo.updateTime.take(16).replace('T', ' ') +
-                                        if (local.memo.visibility == "PRIVATE") " · 私密" else "",
-                                    style = MaterialTheme.typography.bodySmall,
-                                )
-                                if (local.isDraft) {
-                                    Text(
-                                        " · 草稿未上传",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.tertiary,
-                                    )
-                                }
-                            }
-                            TextButton(onClick = { confirmDelete = local }) {
-                                Text("删除", color = MaterialTheme.colorScheme.error)
-                            }
-                        }
+                Column(
+                    Modifier.fillMaxWidth().padding(horizontal = 40.dp, vertical = 64.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Text(
+                        if (query.isNotBlank()) "没有匹配 ${query.trim().split(Regex("\\s+")).size} 个关键词的备忘"
+                        else "还没有备忘\n点右下角 + 写第一条",
+                        style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                    )
+                }
+            } else {
+                LazyColumn(
+                    Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                ) {
+                    items(rows, key = { it.id }) { local ->
+                        MemoCard(local, onOpen = { onOpen(local) }, onDelete = { confirmDelete = local })
                     }
                 }
             }
@@ -288,6 +344,63 @@ private fun MemoListScreen(
             text = { Text(if (local.isDraft) "删除这条本地草稿？" else "删除这条备忘？服务器上的也会删除。") },
         )
     }
+}
+
+/** 列表卡片：正文前三行 + 时间/标记，点开查看，长按删除。 */
+@Composable
+private fun MemoCard(local: LocalMemo, onOpen: () -> Unit, onDelete: () -> Unit) {
+    val cs = MaterialTheme.colorScheme
+    val images = local.memo.attachments.count { it.type.startsWith("image/") }
+    Card(
+        Modifier.fillMaxWidth().padding(vertical = 5.dp)
+            .combinedClickable(onClick = onOpen, onLongClick = onDelete),
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = cs.surfaceContainerLow),
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+    ) {
+        Column(Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
+            Text(
+                local.memo.content.lineSequence().filter { it.isNotBlank() }.take(3).joinToString("\n")
+                    .ifBlank { "（空）" },
+                style = MaterialTheme.typography.bodyLarge, maxLines = 3, overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.height(9.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    local.memo.updateTime.take(16).replace('T', ' '),
+                    style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant,
+                )
+                if (local.memo.visibility == "PRIVATE") Tag("私密", cs.secondaryContainer, cs.onSecondaryContainer)
+                if (local.isDraft) Tag("草稿未上传", cs.tertiaryContainer, cs.onTertiaryContainer)
+                if (images > 0) {
+                    Text(
+                        "🖼 $images", style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant,
+                        modifier = Modifier.padding(start = 8.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** 卡片上的药丸标记。 */
+@Composable
+private fun Tag(text: String, container: Color, content: Color) {
+    Text(
+        text, style = MaterialTheme.typography.labelSmall, color = content,
+        modifier = Modifier.padding(start = 6.dp).clip(RoundedCornerShape(percent = 50)).background(container)
+            .padding(horizontal = 8.dp, vertical = 2.dp),
+    )
+}
+
+/** 提示条：淡色底 + 同色系文字，比一行裸红字柔和。 */
+@Composable
+private fun Notice(text: String, container: Color, content: Color, modifier: Modifier = Modifier) {
+    Text(
+        text, style = MaterialTheme.typography.bodySmall, color = content,
+        modifier = modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(container)
+            .padding(horizontal = 12.dp, vertical = 9.dp),
+    )
 }
 
 @Composable
@@ -320,9 +433,9 @@ private fun MemoEditScreen(
 
     // 按钮行放在内容 Column 的首个子元素（sticky）：本机键盘弹出时 Scaffold 的
     // topBar 会被 IME 压成 0 高度（实测 title/actions bounds 全 0），不可靠。
-    Column(Modifier.fillMaxSize()) {
+    Column(Modifier.fillMaxSize().systemBarsPadding()) {
         Row(
-            Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp),
+            Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
@@ -341,7 +454,7 @@ private fun MemoEditScreen(
                 } else {
                     TextButton(onClick = onDone) { Text("取消") }
                 }
-                TextButton(
+                Button(
                     enabled = !state.busy && !uploading,
                     onClick = {
                         vm.save(store, settings, existing, draft) { r ->
@@ -388,19 +501,20 @@ private fun MemoEditScreen(
                     },
                 ) { Text(if (state.busy || uploading) "保存中…" else "保存") }
             } else {
-                TextButton(onClick = { editing = true }) { Text("编辑") }
+                Button(onClick = { editing = true }) { Text("编辑") }
                 TextButton(onClick = onDone) { Text("返回") }
             }
         }
         if (editing) {
             OutlinedTextField(
                 value = draft, onValueChange = { draft = it },
-                modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 8.dp),
+                modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 12.dp),
                 label = { Text("Markdown 原文") },
+                shape = RoundedCornerShape(20.dp),
             )
             // 图片列表在正文下面（同 memos web）。
             if (items.isNotEmpty()) {
-                Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 8.dp)) {
+                Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 12.dp)) {
                     items.forEachIndexed { i, item ->
                         ImgRow(
                             item = item, index = i, count = items.size,
@@ -429,7 +543,7 @@ private fun MemoEditScreen(
                 attachments
                     .filter { it.type.startsWith("image/") }
                     .forEach { att ->
-                        AttachmentImage(server, token, att, Modifier.padding(horizontal = 8.dp, vertical = 4.dp), onSaved = onError)
+                        AttachmentImage(server, token, att, Modifier.padding(horizontal = 12.dp, vertical = 6.dp), onSaved = onError)
                     }
             }
         }
@@ -443,7 +557,11 @@ private fun ImgRow(
     server: String, token: String,
     onUp: () -> Unit, onDown: () -> Unit, onRemove: () -> Unit,
 ) {
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
+            .background(MaterialTheme.colorScheme.surfaceContainerLow).padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
         when (item) {
             is ImgItem.Existing -> ThumbImage(server, token, item.att)
             is ImgItem.Pending -> UriThumbImage(item.uri)
@@ -474,21 +592,31 @@ private fun RenderedMarkdown(markdown: String, modifier: Modifier = Modifier) {
             .usePlugin(io.noties.markwon.ext.tables.TablePlugin.create(context))
             .build()
     }
+    val cs = MaterialTheme.colorScheme
+    val pad = (16 * context.resources.displayMetrics.density).toInt()
     androidx.compose.ui.viewinterop.AndroidView(
         modifier = modifier,
         factory = {
             android.widget.TextView(context).apply {
-                textSize = 16f
-                setPadding(48, 32, 48, 32)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 16.5f)
+                setTextColor(cs.onSurface.argbInt())
+                setLinkTextColor(cs.primary.argbInt())
+                setLineSpacing(0f, 1.35f) // 阅读行距，和 Compose 侧 bodyLarge 的观感一致
+                setPadding(pad, pad, pad, pad)
                 // 默认 TextView 不可选中（长按无选区），仅编辑态的 TextField 能选。
                 setTextIsSelectable(true)
                 movementMethod = android.text.method.LinkMovementMethod.getInstance()
             }
         },
         update = { tv ->
-            (tv as android.widget.TextView).let { view ->
-                markwon.setMarkdown(view, markdown.replace("\n", "  \n"))
-            }
+            tv.setTextColor(cs.onSurface.argbInt())
+            tv.setLinkTextColor(cs.primary.argbInt())
+            markwon.setMarkdown(tv, markdown.replace("\n", "  \n"))
         },
     )
 }
+
+/** Compose Color -> android.graphics.Color 的 int（toColorInt 在新版 Compose 里没了）。 */
+internal fun Color.argbInt(): Int = android.graphics.Color.argb(
+    (alpha * 255).toInt(), (red * 255).toInt(), (green * 255).toInt(), (blue * 255).toInt(),
+)

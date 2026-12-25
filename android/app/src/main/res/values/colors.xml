@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 启动那一帧的窗口底色，和 Compose 主题的 background 一致，暗色下不再闪白。 -->
+    <color name="window_background">#FFFAF7F2</color>
+</resources>
