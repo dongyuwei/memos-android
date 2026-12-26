@@ -2,7 +2,7 @@ package io.github.dongyuwei.memos
 
 import kotlinx.serialization.Serializable
 
-/** Fields 0.29.1 returns; unknown server fields are ignored on parse. */
+/** Fields the server returns; unknown fields are ignored on parse. */
 @Serializable
 data class Memo(
     val name: String = "",
@@ -11,9 +11,14 @@ data class Memo(
     val createTime: String = "",
     val updateTime: String = "",
     val attachments: List<Attachment> = emptyList(),
+    /** Since 26.10 a comment is a memo with a parent; empty for a top-level memo. */
+    val parent: String = "",
+    val commentCount: Int = 0,
 ) {
     /** "memos/abc" -> "abc". */
     val id: String get() = name.substringAfterLast('/')
+
+    val isComment: Boolean get() = parent.isNotEmpty()
 }
 
 /** v0.29 起图片/文件在 attachments 里（不在正文 markdown），下载地址见 Images.kt。 */

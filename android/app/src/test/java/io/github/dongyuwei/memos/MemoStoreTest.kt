@@ -34,6 +34,26 @@ class MemoStoreTest {
     }
 
     @Test
+    fun commentsStayOutOfTheListAndComeBackInOrder() {
+        store.upsert(memo("p", "parent", "2026-01-01T00:00:00Z"))
+        store.upsert(memo("c2", "second", "2026-01-03T00:00:00Z").copy(parent = "memos/p"))
+        store.upsert(memo("c1", "first", "2026-01-02T00:00:00Z").copy(parent = "memos/p"))
+        store.upsert(memo("other", "elsewhere", "2026-01-04T00:00:00Z").copy(parent = "memos/q"))
+        // 列表只看顶层备忘；评论按创建时间正序挂在自己的备忘下，别人的评论不串台。
+        assertEquals(listOf("p"), store.list().map { it.id })
+        assertEquals(listOf("c1", "c2"), store.commentsOf("p").map { it.id })
+        assertEquals(listOf("other"), store.commentsOf("q").map { it.id })
+        assertEquals(emptyList<String>(), store.commentsOf("missing").map { it.id })
+    }
+
+    @Test
+    fun searchSkipsComments() {
+        store.upsert(memo("p", "shared keyword", "2026-01-01T00:00:00Z"))
+        store.upsert(memo("c1", "shared keyword comment", "2026-01-02T00:00:00Z").copy(parent = "memos/p"))
+        assertEquals(listOf("p"), store.search(listOf("shared")).map { it.id })
+    }
+
+    @Test
     fun draftsSortFirst() {
         store.upsert(memo("a", "x", "2026-01-01T00:00:00Z"))
         val draftId = store.insertDraft("local note")

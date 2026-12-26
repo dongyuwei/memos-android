@@ -57,22 +57,37 @@ class MemosApi(
 ) {
     // explicitDefaults: visibility must always be sent; omitting it is fine
     // server-side but keeps the request identical to the curl-verified shape.
-    private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+    // explicitNulls=false keeps a null parent (a top-level memo) out of the body.
+    private val json = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+        explicitNulls = false
+    }
 
-    fun list(pageSize: Int = 200, pageToken: String? = null): ListMemosResponse {
-        // filter=parent == null keeps comments out: since 26.10 a comment is a
-        // memo with a parent, and ListMemos returns them mixed in.
-        val path = StringBuilder("/api/memos?page_size=$pageSize&filter=")
-            .append(java.net.URLEncoder.encode("parent == null", "UTF-8"))
+    // Default filter keeps comments out of the list: since 26.10 a comment is a
+    // memo with a parent, and ListMemos returns them mixed in. ListMemoComments
+    // is gone; comments come from the same endpoint with a parent filter.
+    fun list(
+        pageSize: Int = 200,
+        pageToken: String? = null,
+        filter: String? = "parent == null",
+    ): ListMemosResponse {
+        val path = StringBuilder("/api/memos?page_size=$pageSize")
+        if (filter != null) path.append("&filter=").append(java.net.URLEncoder.encode(filter, "UTF-8"))
         if (!pageToken.isNullOrEmpty()) path.append("&page_token=").append(java.net.URLEncoder.encode(pageToken, "UTF-8"))
         return json.decodeFromString(request("GET", path.toString()))
     }
 
+    /** Comments on one memo, oldest first. */
+    fun comments(memoId: String, pageSize: Int = 200): List<Memo> =
+        list(pageSize = pageSize, filter = """parent == "memos/$memoId"""").memos
+
     fun get(id: String): Memo =
         json.decodeFromString(request("GET", "/api/memos/$id"))
 
-    fun create(content: String): Memo {
-        val body = json.encodeToString(CreateBody(content))
+    /** parent != null posts a comment on that memo (immutable once set). */
+    fun create(content: String, parent: String? = null): Memo {
+        val body = json.encodeToString(CreateBody(content, parent = parent))
         return json.decodeFromString(request("POST", "/api/memos", body))
     }
 
@@ -108,7 +123,7 @@ class MemosApi(
     // kotlinx needs a type for CreateBody; a tiny dedicated class avoids
     // leaking unrelated fields into the request body.
     @Serializable
-    private data class CreateBody(val content: String, val visibility: String = "PRIVATE")
+    private data class CreateBody(val content: String, val visibility: String = "PRIVATE", val parent: String? = null)
 
     @Serializable
     private data class CreateAttachmentBody(val filename: String, val type: String, val content: String)

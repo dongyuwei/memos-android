@@ -54,6 +54,27 @@ class ApiTest {
     }
 
     @Test
+    fun commentIsAMemoWithParent() = runBlocking {
+        respond = HttpResponse(200, """{"name":"memos/c1","content":"hi","parent":"memos/abc"}""")
+        val c = api().create("hi", parent = "memos/abc")
+        assertEquals("c1", c.id)
+        assertEquals("POST", req().method)
+        assertEquals("http://host:5230/api/memos", req().url)
+        assertEquals("""{"content":"hi","visibility":"PRIVATE","parent":"memos/abc"}""", req().body)
+    }
+
+    @Test
+    fun commentListingFiltersByParent() = runBlocking {
+        respond = HttpResponse(200, """{"memos":[{"name":"memos/c1","parent":"memos/abc"}]}""")
+        assertEquals(listOf("c1"), api().comments("abc").map { it.id })
+        // URLEncoder form-encodes the expression; the gateway decodes it back.
+        assertEquals(
+            "http://host:5230/api/memos?page_size=200&filter=parent+%3D%3D+%22memos%2Fabc%22",
+            req().url,
+        )
+    }
+
+    @Test
     fun deleteHitsMemoRoute() = runBlocking {
         respond = HttpResponse(200, "{}")
         api().delete("abc")

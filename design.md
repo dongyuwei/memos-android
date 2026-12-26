@@ -60,6 +60,7 @@
 - 认证：`Authorization: Bearer memos_pat_...`。
 - 路由前缀 **`/api`**（26.10 起去掉 `v1`；旧 `/api/v1` 返回 410 Gone，下个版本删路由）。proto 包同步变为 `memos.api`。
 - **请求体是扁平的**：`Memo` 字段直接放在顶层，不套 `memo` 包裹层；对 `{"memo":{...}}` 不报错但静默丢弃内容。
+- **评论就是 memo**：26.10 起评论是带 `parent` 的 memo，`Memo.parent`/`Memo.commentCount` 都在列表响应里；列表页只显示顶层（`parent == ''`），评论在备忘详情页里读写，删评论回 web。
 - **列表要显式排除评论**：26.10 起评论就是带 `parent` 的 memo，`ListMemos` 默认混在一起返回，必须带 `filter=parent == null`（`ListMemoComments` 已删除）。
 - **update mask 由网关从 body 推断**：`X-Update-Mask` 头从来没被读过（0.29.1 也是），PATCH 只发 `{"content":"..."}` 即可。
 
@@ -70,6 +71,8 @@
 | 创建 | `POST /api/memos`，body `{"content":"...","visibility":"PRIVATE"}` |
 | 更新 | `PATCH /api/memos/{id}`，body `{"content":"..."}`（mask 由 body 推断） |
 | 删除 | `DELETE /api/memos/{id}` → `{}` |
+| 评论列表 | `GET /api/memos?filter=parent%20%3D%3D%20%22memos/{id}%22`（`ListMemoComments` 已删除） |
+| 发评论 | `POST /api/memos`，body `{"content":"...","visibility":"PRIVATE","parent":"memos/{id}"}`（parent 创建后不可变） |
 
 错误形态：`{"code":5,"message":"...","details":[]}`，HTTP 404 表示已删除。
 

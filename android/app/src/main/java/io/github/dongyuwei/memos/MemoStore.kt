@@ -21,7 +21,7 @@ data class LocalMemo(val memo: Memo, val state: String) {
  * (content/visibility/create_time/update_time) plus a local `state`; the full
  * memos schema is out of scope because access is REST-only.
  */
-class MemoStore(context: Context) : SQLiteOpenHelper(context, "memos.db", null, 2) {
+class MemoStore(context: Context) : SQLiteOpenHelper(context, "memos.db", null, 3) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
             """CREATE TABLE memos (
@@ -31,7 +31,9 @@ class MemoStore(context: Context) : SQLiteOpenHelper(context, "memos.db", null, 
                 create_time TEXT NOT NULL DEFAULT '',
                 update_time TEXT NOT NULL DEFAULT '',
                 state TEXT NOT NULL DEFAULT '$STATE_SYNCED',
-                attachments TEXT NOT NULL DEFAULT ''
+                attachments TEXT NOT NULL DEFAULT '',
+                parent TEXT NOT NULL DEFAULT '',
+                comment_count INTEGER NOT NULL DEFAULT 0
             )"""
         )
     }
@@ -39,9 +41,14 @@ class MemoStore(context: Context) : SQLiteOpenHelper(context, "memos.db", null, 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         // v1 -> v2: 附件列表（JSON 字符串）。
         if (oldVersion < 2) db.execSQL("ALTER TABLE memos ADD COLUMN attachments TEXT NOT NULL DEFAULT ''")
+        // v2 -> v3: 评论就是带 parent 的 memo（26.10 起）；comment_count 给卡片上的徽标。
+        if (oldVersion < 3) {
+            db.execSQL("ALTER TABLE memos ADD COLUMN parent TEXT NOT NULL DEFAULT ''")
+            db.execSQL("ALTER TABLE memos ADD COLUMN comment_count INTEGER NOT NULL DEFAULT 0")
+        }
     }
 
-    private val columns = "id, content, visibility, create_time, update_time, state, attachments"
+    private val columns = "id, content, visibility, create_time, update_time, state, attachments, parent, comment_count"
 
     private fun row(c: Cursor) = LocalMemo(
         Memo(
@@ -51,14 +58,18 @@ class MemoStore(context: Context) : SQLiteOpenHelper(context, "memos.db", null, 
             createTime = c.getString(3),
             updateTime = c.getString(4),
             attachments = parseAttachments(c.getString(6)),
+            parent = c.getString(7),
+            commentCount = c.getInt(8),
         ),
         c.getString(5),
     )
 
-    fun list(): List<LocalMemo> =
-        readableDatabase.rawQuery(
-            "SELECT $columns FROM memos ORDER BY state = '$STATE_DRAFT' DESC, update_time DESC, create_time DESC", null
-        ).use { c -> buildList { while (c.moveToNext()) add(row(c)) } }
+    /** Top-level memos only: comments live in their memo's screen, not the list. */
+    fun list(): List<LocalMemo> = query("SELECT $columns FROM memos WHERE parent = '' ORDER BY state = '$STATE_DRAFT' DESC, update_time DESC, create_time DESC")
+
+    /** Comments on one memo, oldest first. */
+    fun commentsOf(parentId: String): List<LocalMemo> =
+        query("SELECT $columns FROM memos WHERE parent = ? ORDER BY create_time ASC", "memos/$parentId")
 
     fun get(id: String): LocalMemo? =
         readableDatabase.rawQuery("SELECT $columns FROM memos WHERE id = ?", arrayOf(id))
@@ -78,10 +89,13 @@ class MemoStore(context: Context) : SQLiteOpenHelper(context, "memos.db", null, 
         val args = kws.map { kw ->
             "%" + kw.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
         }.toTypedArray()
-        return readableDatabase.rawQuery(
-            "SELECT $columns FROM memos WHERE $where ORDER BY state = '$STATE_DRAFT' DESC, update_time DESC, create_time DESC", args
-        ).use { c -> buildList { while (c.moveToNext()) add(row(c)) } }
+        return query(
+            "SELECT $columns FROM memos WHERE parent = '' AND $where ORDER BY state = '$STATE_DRAFT' DESC, update_time DESC, create_time DESC", *args
+        )
     }
+
+    private fun query(sql: String, vararg args: String): List<LocalMemo> =
+        readableDatabase.rawQuery(sql, args).use { c -> buildList { while (c.moveToNext()) add(row(c)) } }
 
     private fun valuesOf(m: Memo, state: String) = ContentValues().apply {
         put("id", m.id)
@@ -91,6 +105,8 @@ class MemoStore(context: Context) : SQLiteOpenHelper(context, "memos.db", null, 
         put("update_time", m.updateTime)
         put("state", state)
         put("attachments", json.encodeToString(m.attachments))
+        put("parent", m.parent)
+        put("comment_count", m.commentCount)
     }
 
     fun upsert(m: Memo, state: String = STATE_SYNCED) {

@@ -50,7 +50,9 @@ class ListViewModel : ViewModel() {
             try {
                 withContext(Dispatchers.IO) {
                     val pageSize = 20
-                    val resp = api(settings).list(pageSize = pageSize)
+                    // No filter: comments are cached too, and the prune below is
+                    // only safe against a list that holds every kind of row.
+                    val resp = api(settings).list(pageSize = pageSize, filter = null)
                     store.upsertAll(resp.memos)
                     // A short response means we hold the whole list, so synced
                     // rows missing from it were deleted server-side. A full page
@@ -84,7 +86,9 @@ class ListViewModel : ViewModel() {
                     do {
                         // 1000 = 服务端 MaxPageSize（多要会被钳制）：2233 条 12 请求 → 3，
                         // 高 RTT 网络下省的是往返次数。
-                        val resp = api.list(pageSize = 1000, pageToken = token)
+                        // filter = null: comments are memos too and get cached,
+                        // so the prune below sees every row the server has.
+                        val resp = api.list(pageSize = 1000, pageToken = token, filter = null)
                         all += resp.memos
                         token = resp.nextPageToken.ifEmpty { null }
                     } while (token != null)

@@ -378,6 +378,12 @@ private fun MemoCard(local: LocalMemo, onOpen: () -> Unit, onDelete: () -> Unit)
                         modifier = Modifier.padding(start = 8.dp),
                     )
                 }
+                if (local.memo.commentCount > 0) {
+                    Text(
+                        "💬 ${local.memo.commentCount}", style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant,
+                        modifier = Modifier.padding(start = 8.dp),
+                    )
+                }
             }
         }
     }
@@ -537,7 +543,7 @@ private fun MemoEditScreen(
                 }
             }
         } else {
-            // 正文 + 附件图片：v0.29 的图片在 attachments 字段里，不在正文 markdown 中。
+            // 正文 + 附件图片：图片在 attachments 字段里，不在正文 markdown 中。
             Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
                 RenderedMarkdown(draft, Modifier.fillMaxWidth())
                 attachments
@@ -545,7 +551,90 @@ private fun MemoEditScreen(
                     .forEach { att ->
                         AttachmentImage(server, token, att, Modifier.padding(horizontal = 12.dp, vertical = 6.dp), onSaved = onError)
                     }
+                // 评论：26.10 起评论就是带 parent 的 memo，没有单独的接口。
+                if (existing != null) CommentSection(store, settings, existing, onError)
             }
+        }
+    }
+}
+
+/**
+ * 一条备忘的评论区：本地缓存先渲染，再用 `parent == "memos/<id>"` 过滤拉一次新的
+ * （ListMemoComments 已删除，评论走 ListMemos）。发评论就是 POST 一条带 parent 的 memo。
+ * 删除评论不在这里做——回 web 删。
+ */
+@Composable
+private fun CommentSection(store: MemoStore, settings: Settings, memo: LocalMemo, onError: (String) -> Unit) {
+    val server = settings.server.orEmpty()
+    val token = settings.token.orEmpty()
+    val scope = rememberCoroutineScope()
+    var comments by remember { mutableStateOf(store.commentsOf(memo.memo.id)) }
+    var text by remember { mutableStateOf("") }
+    var sending by remember { mutableStateOf(false) }
+    val cs = MaterialTheme.colorScheme
+
+    fun pull() = scope.launch {
+        try {
+            withContext(Dispatchers.IO) {
+                val api = MemosApi(server, token)
+                api.comments(memo.memo.id).forEach { store.upsert(it) }
+                // 父备忘的 commentCount 也要跟着更新，卡片上的徽标才对。
+                store.upsert(api.get(memo.memo.id))
+            }
+            comments = store.commentsOf(memo.memo.id)
+        } catch (e: Exception) {
+            onError("评论加载失败：${e.message}")
+        }
+    }
+    LaunchedEffect(memo.memo.id) { pull() }
+
+    Column(Modifier.fillMaxWidth().padding(top = 8.dp)) {
+        Text(
+            if (comments.isEmpty()) "评论" else "评论 ${comments.size}",
+            style = MaterialTheme.typography.labelLarge, color = cs.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 16.dp),
+        )
+        comments.forEach { c ->
+            Column(
+                Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)
+                    .clip(RoundedCornerShape(16.dp)).background(cs.surfaceContainerLow),
+            ) {
+                RenderedMarkdown(c.memo.content, Modifier.fillMaxWidth())
+                Text(
+                    c.memo.updateTime.take(16).replace('T', ' '),
+                    style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant,
+                    modifier = Modifier.padding(start = 16.dp, bottom = 8.dp),
+                )
+            }
+        }
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            OutlinedTextField(
+                value = text, onValueChange = { text = it },
+                label = { Text("写评论") }, shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.weight(1f), maxLines = 4,
+            )
+            TextButton(
+                enabled = !sending && text.isNotBlank(),
+                onClick = {
+                    val body = text.trim()
+                    sending = true
+                    scope.launch {
+                        try {
+                            withContext(Dispatchers.IO) {
+                                MemosApi(server, token).create(body, parent = "memos/${memo.memo.id}")
+                            }
+                            text = ""
+                            pull() // 重新拉评论，父备忘的 commentCount 也跟着更新
+                        } catch (e: Exception) {
+                            onError("评论发送失败：${e.message}")
+                        }
+                        sending = false
+                    }
+                },
+            ) { Text(if (sending) "发送中…" else "发送") }
         }
     }
 }
