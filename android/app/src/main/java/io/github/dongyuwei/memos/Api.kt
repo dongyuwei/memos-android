@@ -12,6 +12,9 @@ import java.util.Properties
 
 class ApiException(val httpCode: Int, message: String) : Exception(message)
 
+/** 一条备忘一次取回的评论上限；取满这个数就说明列表可能被截断。 */
+const val COMMENT_PAGE = 200
+
 /**
  * Seam so unit tests can assert the request shape without a socket; the JVM's
  * HttpURLConnection rejects PATCH while Android's (OkHttp-backed) does not.
@@ -79,7 +82,7 @@ class MemosApi(
     }
 
     /** Comments on one memo, oldest first. */
-    fun comments(memoId: String, pageSize: Int = 200): List<Memo> =
+    fun comments(memoId: String, pageSize: Int = COMMENT_PAGE): List<Memo> =
         list(pageSize = pageSize, filter = """parent == "memos/$memoId"""").memos
 
     fun get(id: String): Memo =

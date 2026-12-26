@@ -76,7 +76,11 @@ class ListViewModel : ViewModel() {
                     val api = api(settings)
                     store.drafts().forEach { local ->
                         if (local.id.startsWith("local_")) {
-                            store.adoptAfterCreate(local.id, api.create(local.memo.content))
+                            // 评论草稿带 parent，创建时必须一起带上（parent 之后不可改）。
+                            store.adoptAfterCreate(
+                                local.id,
+                                api.create(local.memo.content, local.memo.parent.ifEmpty { null }),
+                            )
                         } else {
                             store.upsert(api.update(local.id, local.memo.content))
                         }

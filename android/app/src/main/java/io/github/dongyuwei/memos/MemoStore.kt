@@ -75,7 +75,9 @@ class MemoStore(context: Context) : SQLiteOpenHelper(context, "memos.db", null, 
         readableDatabase.rawQuery("SELECT $columns FROM memos WHERE id = ?", arrayOf(id))
             .use { c -> if (c.moveToFirst()) row(c) else null }
 
-    fun drafts(): List<LocalMemo> = list().filter { it.isDraft }
+    /** 待上传的本地改动：新备忘、离线改过的备忘、离线发的评论都在里面（评论 parent 非空）。 */
+    fun drafts(): List<LocalMemo> =
+        query("SELECT $columns FROM memos WHERE state = '$STATE_DRAFT' ORDER BY create_time ASC")
 
     /**
      * Multi-keyword fuzzy search over the local cache: every keyword must
@@ -125,10 +127,10 @@ class MemoStore(context: Context) : SQLiteOpenHelper(context, "memos.db", null, 
         }
     }
 
-    /** Creates a local-only row; returns its id ("local_..."). */
-    fun insertDraft(content: String): String {
+    /** Creates a local-only row; returns its id ("local_..."). parent != "" 即离线发的评论。 */
+    fun insertDraft(content: String, parent: String = ""): String {
         val id = "local_${System.currentTimeMillis()}_${(0..999).random()}"
-        upsert(Memo(name = "memos/$id", content = content), STATE_DRAFT)
+        upsert(Memo(name = "memos/$id", content = content, parent = parent), STATE_DRAFT)
         return id
     }
 

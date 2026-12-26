@@ -54,6 +54,17 @@ class MemoStoreTest {
     }
 
     @Test
+    fun offlineDraftsCoverNotesAndComments() {
+        val note = store.insertDraft("离线备忘")
+        val comment = store.insertDraft("离线评论", parent = "memos/p")
+        // 评论不进列表，但必须在 drafts() 里，否则「同步」永远传不上去。
+        assertEquals(listOf(note, comment), store.drafts().map { it.id })
+        assertEquals("memos/p", store.get(comment)?.memo?.parent)
+        assertEquals(listOf(comment), store.commentsOf("p").map { it.id })
+        assertEquals(listOf(note), store.list().map { it.id }) // 备忘草稿仍要在列表里显示
+    }
+
+    @Test
     fun draftsSortFirst() {
         store.upsert(memo("a", "x", "2026-01-01T00:00:00Z"))
         val draftId = store.insertDraft("local note")

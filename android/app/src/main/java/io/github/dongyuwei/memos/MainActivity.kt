@@ -6,6 +6,7 @@ import android.os.Bundle
 import android.os.Parcelable
 import android.util.TypedValue
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -436,6 +437,17 @@ private fun MemoEditScreen(
     val pickImages = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         items = items + uris.map { pendingItem(context, it) }
     }
+    // 「取消」：新备忘直接丢弃退出，已有备忘退回查看态并丢掉未保存的改动。
+    val cancelEdit = {
+        if (existing == null) onDone()
+        else {
+            draft = existing.memo.content
+            items = attachments.map { ImgItem.Existing(it) }
+            editing = false
+        }
+    }
+    // 系统返回键 = App 内的返回/取消：查看态回列表，编辑态退回查看态。
+    BackHandler { if (editing) cancelEdit() else onDone() }
 
     // 按钮行放在内容 Column 的首个子元素（sticky）：本机键盘弹出时 Scaffold 的
     // topBar 会被 IME 压成 0 高度（实测 title/actions bounds 全 0），不可靠。
@@ -451,15 +463,7 @@ private fun MemoEditScreen(
             )
             if (editing) {
                 TextButton(enabled = !state.busy && !uploading, onClick = { pickImages.launch(arrayOf("image/*")) }) { Text("图片") }
-                if (existing != null) {
-                    TextButton(onClick = {
-                        draft = existing.memo.content
-                        items = attachments.map { ImgItem.Existing(it) }
-                        editing = false
-                    }) { Text("取消") }
-                } else {
-                    TextButton(onClick = onDone) { Text("取消") }
-                }
+                TextButton(onClick = cancelEdit) { Text("取消") }
                 Button(
                     enabled = !state.busy && !uploading,
                     onClick = {
@@ -560,24 +564,35 @@ private fun MemoEditScreen(
 
 /**
  * 一条备忘的评论区：本地缓存先渲染，再用 `parent == "memos/<id>"` 过滤拉一次新的
- * （ListMemoComments 已删除，评论走 ListMemos）。发评论就是 POST 一条带 parent 的 memo。
- * 删除评论不在这里做——回 web 删。
+ * （ListMemoComments 已删除，评论走 ListMemos）。评论本质就是 memo，所以发/改/删
+ * 复用的是备忘那套 ListViewModel 调用（离线时改评论会存成本地草稿，联网后随同步上传）。
  */
 @Composable
 private fun CommentSection(store: MemoStore, settings: Settings, memo: LocalMemo, onError: (String) -> Unit) {
     val server = settings.server.orEmpty()
     val token = settings.token.orEmpty()
     val scope = rememberCoroutineScope()
+    val vm: ListViewModel = viewModel()
     var comments by remember { mutableStateOf(store.commentsOf(memo.memo.id)) }
     var text by remember { mutableStateOf("") }
     var sending by remember { mutableStateOf(false) }
+    var editingId by remember { mutableStateOf<String?>(null) }
+    var editText by remember { mutableStateOf("") }
+    var confirmDelete by remember { mutableStateOf<LocalMemo?>(null) }
     val cs = MaterialTheme.colorScheme
 
     fun pull() = scope.launch {
         try {
             withContext(Dispatchers.IO) {
                 val api = MemosApi(server, token)
-                api.comments(memo.memo.id).forEach { store.upsert(it) }
+                val fresh = api.comments(memo.memo.id)
+                // 完整列表（没被 page_size 截断）才敢据此丢掉服务器上已删的评论，
+                // 否则 web 上删掉的评论会一直挂在 App 里，点删除还会撞 404。
+                if (fresh.size < COMMENT_PAGE) {
+                    val ids = fresh.map { it.id }.toSet()
+                    store.commentsOf(memo.memo.id).filterNot { it.id in ids }.forEach { store.deleteLocal(it.id) }
+                }
+                fresh.forEach { store.upsert(it) }
                 // 父备忘的 commentCount 也要跟着更新，卡片上的徽标才对。
                 store.upsert(api.get(memo.memo.id))
             }
@@ -599,13 +614,61 @@ private fun CommentSection(store: MemoStore, settings: Settings, memo: LocalMemo
                 Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)
                     .clip(RoundedCornerShape(16.dp)).background(cs.surfaceContainerLow),
             ) {
-                RenderedMarkdown(c.memo.content, Modifier.fillMaxWidth())
-                Text(
-                    c.memo.updateTime.take(16).replace('T', ' '),
-                    style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant,
-                    modifier = Modifier.padding(start = 16.dp, bottom = 8.dp),
-                )
+                if (editingId == c.id) {
+                    OutlinedTextField(
+                        value = editText, onValueChange = { editText = it },
+                        modifier = Modifier.fillMaxWidth().padding(8.dp), maxLines = 6,
+                        label = { Text("Markdown 原文") },
+                    )
+                } else {
+                    RenderedMarkdown(c.memo.content, Modifier.fillMaxWidth())
+                }
+                Row(
+                    Modifier.fillMaxWidth().padding(start = 8.dp, end = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        c.memo.updateTime.take(16).replace('T', ' ') + if (c.isDraft) " · 草稿未上传" else "",
+                        style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (editingId == c.id) {
+                        TextButton(onClick = { editingId = null }) { Text("取消") }
+                        TextButton(
+                            enabled = editText.isNotBlank(),
+                            onClick = {
+                                vm.save(store, settings, c, editText.trim()) { r ->
+                                    when (r) {
+                                        is SaveResult.Saved -> { editingId = null; pull() }
+                                        is SaveResult.Failed -> onError(r.message)
+                                        else -> Unit // 离线存草稿：缓存里已是新内容，同步时再上传
+                                    }
+                                }
+                            },
+                        ) { Text("保存") }
+                    } else {
+                        TextButton(onClick = { editingId = c.id; editText = c.memo.content }) { Text("编辑") }
+                        TextButton(onClick = { confirmDelete = c }) {
+                            Text("删除", color = cs.error)
+                        }
+                    }
+                }
             }
+        }
+        confirmDelete?.let { c ->
+            AlertDialog(
+                onDismissRequest = { confirmDelete = null },
+                confirmButton = {
+                    TextButton(onClick = {
+                        confirmDelete = null
+                        vm.delete(store, settings, c) { r ->
+                            if (r is SaveResult.Failed) onError(r.message) else pull() // 父备忘的评论数要跟着降
+                        }
+                    }) { Text("删除") }
+                },
+                dismissButton = { TextButton(onClick = { confirmDelete = null }) { Text("取消") } },
+                text = { Text("删除这条评论？服务器上的也会删除。") },
+            )
         }
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
@@ -628,6 +691,12 @@ private fun CommentSection(store: MemoStore, settings: Settings, memo: LocalMemo
                             }
                             text = ""
                             pull() // 重新拉评论，父备忘的 commentCount 也跟着更新
+                        } catch (e: java.io.IOException) {
+                            // 连不上就存成本地评论草稿，联网后点“同步”再发（和备忘草稿一条路）。
+                            withContext(Dispatchers.IO) { store.insertDraft(body, parent = "memos/${memo.memo.id}") }
+                            comments = store.commentsOf(memo.memo.id)
+                            text = ""
+                            onError("服务器连不上，评论已存为本地草稿，联网后点“同步”发送")
                         } catch (e: Exception) {
                             onError("评论发送失败：${e.message}")
                         }
