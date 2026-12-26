@@ -20,7 +20,7 @@
 ### 1.2 非目标（本期不做）
 
 - 附件上传、图片粘贴、标签、reactions。
-- ~~远程图片渲染~~ 已实现（2026-12-20）：v0.29 的图片在 memo 的 `attachments` 字段里（不在正文 markdown），列表接口就会带回；客户端按 `/file/{attachment.name}/{filename}` + PAT 下载到 `filesDir/images/` 缓存（sha1(url) 命名）后用 Compose Image 显示，降采样长边 ≤1080，下载过离线可看。不引 Coil/Markwon image 插件。编辑态仿 memos web 管理图片：缩略图列表 + 删除 + 上下移动 + 系统选择器插入（`OpenMultipleDocuments`），保存时先 `POST /api/v1/attachments`（base64 JSON，同 web uploadService）上传新图，再 `PATCH /api/v1/memos/{id}/attachments` 整体覆盖列表，最后 `DELETE /api/v1/attachments/{id}` 清掉移除的。老笔记正文里内联的 `![](images/...)`（有道导入残留）服务器上并不存在（404），渲染为空白，不做处理。
+- ~~远程图片渲染~~ 已实现（2026-12-20）：v0.29 的图片在 memo 的 `attachments` 字段里（不在正文 markdown），列表接口就会带回；客户端按 `/file/{attachment.name}/{filename}` + PAT 下载到 `filesDir/images/` 缓存（sha1(url) 命名）后用 Compose Image 显示，降采样长边 ≤1080，下载过离线可看。不引 Coil/Markwon image 插件。编辑态仿 memos web 管理图片：缩略图列表 + 删除 + 上下移动 + 系统选择器插入（`OpenMultipleDocuments`），保存时先 `POST /api/attachments`（base64 JSON，同 web uploadService）上传新图，再 `PATCH /api/memos/{id}/attachments` 整体覆盖列表，最后 `DELETE /api/attachments/{id}` 清掉移除的。老笔记正文里内联的 `![](images/...)`（有道导入残留）服务器上并不存在（404），渲染为空白，不做处理。
 - 服务端全文搜索：目前只搜本地缓存（同步后可搜全量已缓存内容）。
 - 多账号 / 多服务器切换（配置只存一组）。
 - 可见性（PUBLIC/PRIVATE）选择：创建时默认 PRIVATE，后续需要再加。
@@ -53,21 +53,23 @@
 
 ---
 
-## 3. 服务端 API 事实（已实测，0.29.1）
+## 3. 服务端 API 事实（已实测，26.11.3）
 
 来源：本仓库 `memos-api.sh` 已在 100.101.190.83:5230 上全链路验证。
 
 - 认证：`Authorization: Bearer memos_pat_...`。
-- 路由前缀 **`/api/v1`**（不是 ../memos 克隆源码里的 `/api`，那是未发布的新版）。
-- **请求体是扁平的**：`Memo` 字段直接放在顶层，不套 `memo` 包裹层；0.29.1 对 `{"memo":{...}}` 不报错但静默丢弃内容。
+- 路由前缀 **`/api`**（26.10 起去掉 `v1`；旧 `/api/v1` 返回 410 Gone，下个版本删路由）。proto 包同步变为 `memos.api`。
+- **请求体是扁平的**：`Memo` 字段直接放在顶层，不套 `memo` 包裹层；对 `{"memo":{...}}` 不报错但静默丢弃内容。
+- **列表要显式排除评论**：26.10 起评论就是带 `parent` 的 memo，`ListMemos` 默认混在一起返回，必须带 `filter=parent == null`（`ListMemoComments` 已删除）。
+- **update mask 由网关从 body 推断**：`X-Update-Mask` 头从来没被读过（0.29.1 也是），PATCH 只发 `{"content":"..."}` 即可。
 
 | 操作 | 请求 |
 |------|------|
-| 列表 | `GET /api/v1/memos?page_size=N` → `{"memos":[...]}` |
-| 详情 | `GET /api/v1/memos/{id}` |
-| 创建 | `POST /api/v1/memos`，body `{"content":"...","visibility":"PRIVATE"}` |
-| 更新 | `PATCH /api/v1/memos/{id}` + **`X-Update-Mask: content`** 头，body `{"content":"..."}` |
-| 删除 | `DELETE /api/v1/memos/{id}` → `{}` |
+| 列表 | `GET /api/memos?page_size=N&filter=parent%20%3D%3D%20null` → `{"memos":[...]}` |
+| 详情 | `GET /api/memos/{id}` |
+| 创建 | `POST /api/memos`，body `{"content":"...","visibility":"PRIVATE"}` |
+| 更新 | `PATCH /api/memos/{id}`，body `{"content":"..."}`（mask 由 body 推断） |
+| 删除 | `DELETE /api/memos/{id}` → `{}` |
 
 错误形态：`{"code":5,"message":"...","details":[]}`，HTTP 404 表示已删除。
 
@@ -113,7 +115,7 @@ ViewModel 状态直接放各 Screen 的顶层 `remember`/`collect` 里，不建�
 
 ## 5. UI
 
-- **设置**：首屏无配置时显示，输入服务器地址、PAT，“测试连接”即 `GET /api/v1/memos?page_size=1`。列表顶栏“设置”进入同一界面：预填已存内容（token 掩码显示），可“返回主界面”不改配置；改完点“连接”即覆盖保存。
+- **设置**：首屏无配置时显示，输入服务器地址、PAT，“测试连接”即 `GET /api/memos?page_size=1`。列表顶栏“设置”进入同一界面：预填已存内容（token 掩码显示），可“返回主界面”不改配置；改完点“连接”即覆盖保存。
 - **列表**：LazyColumn，倒序按 `updateTime`；顶栏仅“同步”一个网络按钮（手动轻量刷新已移除——20 条窗口分不清“已删”和“窗口外”，与“同步”并存只制造困惑；启动时自动轻量拉取保留）；FAB 新建；条目显示内容前几行 + 时间，点击进入查看。
 - **查看**：Markwon 渲染（第一步阶段临时显示原文）。顶栏：编辑 / 删除。
 - **编辑**：`BasicTextField` 多行原文；保存 → PATCH，取消即丢弃。第二步的"查看/编辑切换"就是同一页面的两种显示模式。
@@ -129,7 +131,7 @@ ViewModel 状态直接放各 Screen 的顶层 `remember`/`collect` 里，不建�
 
 | 测试 | 手段 | 断言 |
 |------|------|------|
-| 请求形状 | JDK 内置 `com.sun.net.httpserver.HttpServer` 起假服务器，跑真实 `Api.kt` | 路径 `/api/v1/...`、方法、`Authorization: Bearer` 头、**扁平 JSON 体**（防回退到 0.29.1 会静默丢数据的嵌套 `"memo":{...}`）、PATCH 带 `X-Update-Mask: content` |
+| 请求形状 | JDK 内置 `com.sun.net.httpserver.HttpServer` 起假服务器，跑真实 `Api.kt` | 路径 `/api/...`、方法、`Authorization: Bearer` 头、列表带 `filter=parent==null`、**扁平 JSON 体**（防回退到会静默丢数据的嵌套 `"memo":{...}`）、PATCH 不带 mask 头 |
 | 响应解析 | 实测真实响应存 fixture | 列表 `memos/[]`、错误体 `{"code":5}`、404 映射 |
 | 配置读写 | 临时目录 | 存取往返、无配置返回 null |
 | 本地存储 | Robolectric（真实 SQLite） | 排序（update→create）、草稿置顶、AND 搜索、LIKE 通配符转义、离线草稿标记、创建后换 id |

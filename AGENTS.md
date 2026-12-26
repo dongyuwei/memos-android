@@ -9,5 +9,5 @@
 - 走同一代理的等价手段（socks5://127.0.0.1:1080）优先级：原生代理参数 > 环境变量 > proxychains4。
 
 ## memos info
-Note: my testing memos is Version: 0.29.1, Commit: 5f194da7d3f71a428b437898cdfd073c66a3df38.
+Note: my memos server (mac mini, launchd com.usememos.memos, port 5230, data /Users/shibite/.memos) is Version: 26.11.3, Commit: 09a874553a767d0b627c430b896809cf4cf8c3e6, DB schema 26.11.1. REST prefix is /api (no v1); /api/v1 returns 410.
 You can check the latest source code of memos at ../memos.

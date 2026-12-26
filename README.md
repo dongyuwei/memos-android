@@ -1,13 +1,13 @@
 # memos-android
 
 A small Android client for [memos](https://github.com/usememos/memos) notes. Kotlin + Jetpack Compose, no HTTP library, one screen at a time: connect, list, write.
-API tested with memos version 0.29.1, commit 5f194da7d3f71a428b437898cdfd073c66a3df38.
+API tested with memos version 26.11.3, commit 09a874553a767d0b627c430b896809cf4cf8c3e6.
 
 ## Features
 
 - **Connect** with a server URL and a personal access token (`memos_pat_...`).
 - **List & edit** notes in raw Markdown; existing notes open **rendered** (Markwon), tap *Edit* to go back to source.
-- **Full CRUD** against the memos REST API (`/api/v1`, tested with 0.29).
+- **Full CRUD** against the memos REST API (`/api`, tested with 26.11.3). The `/api/v1` prefix is gone: it returns 410 since memos 26.10.
 - **Offline-first**: notes are cached in local SQLite; the app starts by pulling the 20 newest and works fine offline.
 - **Offline drafts**: saving without a connection stores the note locally, marked *draft*; the next manual sync uploads it.
 - **Sync** button: pushes pending drafts, pulls everything into the cache, and drops notes deleted on the server.

@@ -15,14 +15,16 @@ class ApiTest {
     }
 
     @Test
-    fun listUsesV1RouteAndBearerAuth() = runBlocking {
+    fun listUsesApiRouteAndBearerAuth() = runBlocking {
         respond = HttpResponse(200, """{"memos":[{"name":"memos/abc","content":"hi","updateTime":"2026-01-02T03:04:05Z","visibility":"PRIVATE","futureField":1}]}""")
         val memos = api().list().memos
         val req = lastReq!!
         assertEquals("GET", req.method)
-        assertEquals("http://host:5230/api/v1/memos?page_size=200", req.url) // trailing slash trimmed
+        // trailing slash trimmed; URLEncoder form-encodes the filter (spaces as
+        // "+"), which the gateway decodes back to "parent == null" -- verified
+        // against a live 26.11.3: the expression drops comments from the list.
+        assertEquals("http://host:5230/api/memos?page_size=200&filter=parent+%3D%3D+null", req.url)
         assertEquals("Bearer memos_pat_test", req.headers["Authorization"])
-        assertNull(req.headers["X-Update-Mask"])
         assertEquals("abc", memos[0].id)
         assertEquals("hi", memos[0].content)
     }
@@ -33,20 +35,21 @@ class ApiTest {
         api().create("# hello")
         val req = lastReq!!
         assertEquals("POST", req.method)
-        assertEquals("http://host:5230/api/v1/memos", req.url)
+        assertEquals("http://host:5230/api/memos", req.url)
         assertEquals("application/json", req.headers["Content-Type"])
         // 0.29.1 silently drops content nested under "memo": the body must be flat.
         assertEquals("""{"content":"# hello","visibility":"PRIVATE"}""", req.body)
     }
 
     @Test
-    fun updateSendsMaskHeaderAndFlatBody() = runBlocking {
+    fun updateSendsFlatBodyWithoutMask() = runBlocking {
         respond = HttpResponse(200, """{"name":"memos/abc"}""")
         api().update("abc", "new")
         val req = lastReq!!
         assertEquals("PATCH", req.method)
-        assertEquals("http://host:5230/api/v1/memos/abc", req.url)
-        assertEquals("content", req.headers["X-Update-Mask"])
+        assertEquals("http://host:5230/api/memos/abc", req.url)
+        // The gateway infers the update mask from the body.
+        assertNull(req.headers["X-Update-Mask"])
         assertEquals("""{"content":"new","visibility":"PRIVATE"}""", req.body)
     }
 
@@ -55,7 +58,7 @@ class ApiTest {
         respond = HttpResponse(200, "{}")
         api().delete("abc")
         assertEquals("DELETE", req().method)
-        assertEquals("http://host:5230/api/v1/memos/abc", req().url)
+        assertEquals("http://host:5230/api/memos/abc", req().url)
         assertNull(req().body)
     }
 
@@ -67,17 +70,17 @@ class ApiTest {
         val att = api().createAttachment("a.png", "image/png", byteArrayOf(1, 2, 3))
         assertEquals("att1", att.id)
         assertEquals("POST", req().method)
-        assertEquals("http://host:5230/api/v1/attachments", req().url)
+        assertEquals("http://host:5230/api/attachments", req().url)
         // bytes 走 proto-JSON 的 base64：[1,2,3] -> "AQID"
         assertEquals("""{"filename":"a.png","type":"image/png","content":"AQID"}""", req().body)
         respond = HttpResponse(200, "{}")
         api().setMemoAttachments("abc", listOf(Attachment(name = "attachments/att1")))
         assertEquals("PATCH", req().method)
-        assertEquals("http://host:5230/api/v1/memos/abc/attachments", req().url)
+        assertEquals("http://host:5230/api/memos/abc/attachments", req().url)
         assertEquals("""{"attachments":[{"name":"attachments/att1"}]}""", req().body)
         api().deleteAttachment("att1")
         assertEquals("DELETE", req().method)
-        assertEquals("http://host:5230/api/v1/attachments/att1", req().url)
+        assertEquals("http://host:5230/api/attachments/att1", req().url)
     }
 
     @Test

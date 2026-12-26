@@ -46,8 +46,9 @@ object JdkHttpSender : HttpSender {
 }
 
 /**
- * memos 0.29.1 REST API. Flat JSON bodies (0.29.1 silently drops content
- * nested under "memo"), Bearer PAT auth, /api/v1 prefix.
+ * memos 26.11.3 REST API. Flat JSON bodies (content nested under "memo" is
+ * silently dropped), Bearer PAT auth, /api prefix. The old /api/v1 prefix
+ * returns 410 Gone since 26.10.0.
  */
 class MemosApi(
     private val server: String,
@@ -59,44 +60,49 @@ class MemosApi(
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
     fun list(pageSize: Int = 200, pageToken: String? = null): ListMemosResponse {
-        val path = StringBuilder("/api/v1/memos?page_size=$pageSize")
+        // filter=parent == null keeps comments out: since 26.10 a comment is a
+        // memo with a parent, and ListMemos returns them mixed in.
+        val path = StringBuilder("/api/memos?page_size=$pageSize&filter=")
+            .append(java.net.URLEncoder.encode("parent == null", "UTF-8"))
         if (!pageToken.isNullOrEmpty()) path.append("&page_token=").append(java.net.URLEncoder.encode(pageToken, "UTF-8"))
         return json.decodeFromString(request("GET", path.toString()))
     }
 
     fun get(id: String): Memo =
-        json.decodeFromString(request("GET", "/api/v1/memos/$id"))
+        json.decodeFromString(request("GET", "/api/memos/$id"))
 
     fun create(content: String): Memo {
         val body = json.encodeToString(CreateBody(content))
-        return json.decodeFromString(request("POST", "/api/v1/memos", body))
+        return json.decodeFromString(request("POST", "/api/memos", body))
     }
 
+    // No update mask: the gateway infers it from the body (X-Update-Mask was
+    // never read, not even by 0.29.1).
     fun update(id: String, content: String): Memo {
         val body = json.encodeToString(CreateBody(content))
-        return json.decodeFromString(request("PATCH", "/api/v1/memos/$id", body, updateMask = "content"))
+        return json.decodeFromString(request("PATCH", "/api/memos/$id", body))
     }
 
     fun delete(id: String) {
-        request("DELETE", "/api/v1/memos/$id")
+        request("DELETE", "/api/memos/$id")
     }
 
     /** 上传附件（base64 JSON，同 web 的 uploadService）。 */
     fun createAttachment(filename: String, mime: String, bytes: ByteArray): Attachment {
         val body = json.encodeToString(CreateAttachmentBody(filename, mime, Base64.getEncoder().encodeToString(bytes)))
-        return json.decodeFromString(request("POST", "/api/v1/attachments", body))
+        return json.decodeFromString(request("POST", "/api/attachments", body))
     }
 
     /** 整体覆盖备忘的附件列表（web 的 SetMemoAttachments）；增删排序都走它。 */
     fun setMemoAttachments(memoId: String, attachments: List<Attachment>) {
         request(
-            "PATCH", "/api/v1/memos/$memoId/attachments",
+            "PATCH", "/api/memos/$memoId/attachments",
             json.encodeToString(SetAttachmentsBody(attachments.map { AttachmentRef(it.name) })),
         )
     }
 
     fun deleteAttachment(id: String) {
-        request("DELETE", "/api/v1/attachments/$id")
+        request("DELETE", "/api/attachments/$id")
     }
 
     // kotlinx needs a type for CreateBody; a tiny dedicated class avoids
@@ -113,10 +119,9 @@ class MemosApi(
     @Serializable
     private data class AttachmentRef(val name: String)
 
-    private fun request(method: String, path: String, body: String? = null, updateMask: String? = null): String {
+    private fun request(method: String, path: String, body: String? = null): String {
         val headers = buildMap {
             put("Authorization", "Bearer $token")
-            if (updateMask != null) put("X-Update-Mask", updateMask)
             if (body != null) put("Content-Type", "application/json")
         }
         val resp = sender.send(HttpRequest(method, server.trimEnd('/') + path, headers, body))
