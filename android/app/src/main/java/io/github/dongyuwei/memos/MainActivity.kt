@@ -375,7 +375,7 @@ private fun MemoCard(local: LocalMemo, onOpen: () -> Unit, onDelete: () -> Unit)
                 if (local.isDraft) Tag("草稿未上传", cs.tertiaryContainer, cs.onTertiaryContainer)
                 if (images > 0) {
                     Text(
-                        "🌄 $images", style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant,
+                        "📷 $images", style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant,
                         modifier = Modifier.padding(start = 8.dp),
                     )
                 }
