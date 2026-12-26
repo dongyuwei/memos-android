@@ -10,6 +10,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
@@ -56,14 +57,20 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -374,10 +381,10 @@ private fun MemoCard(local: LocalMemo, onOpen: () -> Unit, onDelete: () -> Unit)
                 if (local.memo.visibility == "PRIVATE") Tag("私密", cs.secondaryContainer, cs.onSecondaryContainer)
                 if (local.isDraft) Tag("草稿未上传", cs.tertiaryContainer, cs.onTertiaryContainer)
                 if (images > 0) {
-                    Text(
-                        "🖼 $images", style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant,
-                        modifier = Modifier.padding(start = 8.dp),
-                    )
+                    Row(Modifier.padding(start = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        PhotoGlyph(cs.onSurfaceVariant)
+                        Text(" $images", style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
+                    }
                 }
                 if (local.memo.commentCount > 0) {
                     Text(
@@ -387,6 +394,30 @@ private fun MemoCard(local: LocalMemo, onOpen: () -> Unit, onDelete: () -> Unit)
                 }
             }
         }
+    }
+}
+
+/**
+ * 图片计数的小图标：太阳 + 山脊的细线，跟计数文字同色。
+ * 之前用 🖼 emoji——Noto 把它画成一幅带黄边框的画，边框比内容还抢眼；
+ * 外框去掉后只剩风景本身，和旁边的灰字是一个量级。
+ */
+@Composable
+private fun PhotoGlyph(tint: Color, size: Dp = 16.dp) {
+    Canvas(Modifier.size(size)) {
+        val s = size.toPx()
+        val w = s * 0.11f
+        drawCircle(tint, radius = s * 0.11f, center = Offset(s * 0.3f, s * 0.32f))
+        drawPath(
+            Path().apply {
+                moveTo(s * 0.08f, s * 0.78f)
+                lineTo(s * 0.38f, s * 0.42f)
+                lineTo(s * 0.58f, s * 0.66f)
+                lineTo(s * 0.72f, s * 0.5f)
+                lineTo(s * 0.94f, s * 0.78f)
+            },
+            tint, style = Stroke(width = w, cap = StrokeCap.Round, join = StrokeJoin.Round),
+        )
     }
 }
 
