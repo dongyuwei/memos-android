@@ -227,7 +227,7 @@ private fun SetupScreen(settings: Settings, onBack: () -> Unit, onConnected: () 
                                 busy = true
                                 scope.launch {
                                     try {
-                                        // 主地址超时（10s）会自动试备用地址，任一通即视为连接成功。
+                                        // 主地址连不上（连接超时 5s）会自动试备用地址，任一通即视为连接成功。
                                         withContext(Dispatchers.IO) { MemosApi(listOfNotNull(s, f), token.trim()).list(pageSize = 1) }
                                         settings.save(s, token.trim(), f)
                                         onConnected()

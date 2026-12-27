@@ -59,12 +59,15 @@ fun downloadImage(urls: List<String>, token: String, dest: File) {
     for (url in urls) {
         try {
             val conn = (URL(url).openConnection() as HttpURLConnection).apply {
-                connectTimeout = SERVER_TIMEOUT_MS // 主服务器不通时尽快试备用地址
+                connectTimeout = SERVER_CONNECT_TIMEOUT_MS // 主服务器不通时尽快试备用地址
                 readTimeout = 60_000
                 setRequestProperty("Authorization", "Bearer $token")
             }
             try {
-                if (conn.responseCode !in 200..299) continue
+                // 与 MemosApi 一致：服务器已应答就不再试下一台——404 就是后端没了这个附件，
+                // 备用是同一后端、同一 PAT，答案一样，白跑一趟；只有连不上（异常）才换地址。
+                // break 而非 return：让循环尾的 .tmp 清理照常执行。
+                if (conn.responseCode !in 200..299) break
                 conn.inputStream.use { input -> tmp.outputStream().use { input.copyTo(it) } }
                 if (tmp.renameTo(dest)) return
                 dest.delete()

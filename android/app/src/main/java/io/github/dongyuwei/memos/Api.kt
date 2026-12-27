@@ -28,16 +28,22 @@ fun interface HttpSender {
     fun send(req: HttpRequest): HttpResponse
 }
 
-/** 每台服务器的超时：主服务器不通时最多等 10s 就切备用。 */
-const val SERVER_TIMEOUT_MS = 10_000
+// 超时取值来自实测（2026-12-27，2242 条备忘的库，mac-mini 后端）：
+// tailscale 路径连接 25ms、全量同步 0.6s；VPS 路径手机侧 TCP+TLS ~1s、TTFB 1.1–1.7s、
+// 1.5MB 整页 2.7–9.2s。tailscale 关闭时对端 IP 的 TCP 不会快速失败，而是一路挂到超时
+// （小米 10 Pro 真机验证），所以 connectTimeout 就是主服务器挂掉时每次操作要多等的时长：
+// 取 5s，比正常连接的最坏值大一个数量级（误切无害，备用是同一后端），又不至于让用户干等。
+// readTimeout 是"两次收到字节之间"的上限而非整页下载时长，15s 覆盖移动网丢包重传的停顿。
+const val SERVER_CONNECT_TIMEOUT_MS = 5_000
+const val SERVER_READ_TIMEOUT_MS = 15_000
 
 /** Production sender. Never log req.headers: they contain the PAT. */
 object JdkHttpSender : HttpSender {
     override fun send(req: HttpRequest): HttpResponse {
         val conn = (URL(req.url).openConnection() as HttpURLConnection).apply {
             requestMethod = req.method
-            connectTimeout = SERVER_TIMEOUT_MS
-            readTimeout = SERVER_TIMEOUT_MS
+            connectTimeout = SERVER_CONNECT_TIMEOUT_MS
+            readTimeout = SERVER_READ_TIMEOUT_MS
             req.headers.forEach { (k, v) -> setRequestProperty(k, v) }
             if (req.body != null) doOutput = true
         }
@@ -69,14 +75,13 @@ class MemosApi(
     init { require(servers.isNotEmpty()) { "at least one server is required" } }
 
     // Currently believed-reachable server. Starts at the primary; an IOException
-    // (timeout / refused / unknown host) advances it and it *sticks* for the rest
-    // of this instance's life, so a multi-page sync doesn't pay the 10s timeout
-    // on every page. A fresh MemosApi re-probes the primary, so recovery is
-    // automatic on the next operation.
+    // (connect/read timeout, refused, unknown host) advances it and it *sticks*
+    // for the rest of this instance's life, so a multi-page sync doesn't pay the
+    // connect timeout on every page. A fresh MemosApi re-probes the primary, so
+    // recovery is automatic on the next operation.
+    // 实例按"一次操作"创建、在单个后台线程里顺序用完即弃（见 ListViewModel 与各 Screen），
+    // 不跨线程共享，activeIndex 因此无需加锁；将来若要共享实例，先加同步。
     private var activeIndex = 0
-
-    /** Server a new request would go to first (primary, unless failover happened). */
-    val activeServer: String get() = servers[activeIndex]
     // explicitDefaults: visibility must always be sent; omitting it is fine
     // server-side but keeps the request identical to the curl-verified shape.
     // explicitNulls=false keeps a null parent (a top-level memo) out of the body.
