@@ -21,7 +21,7 @@ data class LocalMemo(val memo: Memo, val state: String) {
  * (content/visibility/create_time/update_time) plus a local `state`; the full
  * memos schema is out of scope because access is REST-only.
  */
-class MemoStore(context: Context) : SQLiteOpenHelper(context, "memos.db", null, 3) {
+class MemoStore(context: Context) : SQLiteOpenHelper(context, "memos.db", null, 4) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
             """CREATE TABLE memos (
@@ -36,6 +36,7 @@ class MemoStore(context: Context) : SQLiteOpenHelper(context, "memos.db", null, 
                 comment_count INTEGER NOT NULL DEFAULT 0
             )"""
         )
+        db.execSQL("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -46,6 +47,9 @@ class MemoStore(context: Context) : SQLiteOpenHelper(context, "memos.db", null, 
             db.execSQL("ALTER TABLE memos ADD COLUMN parent TEXT NOT NULL DEFAULT ''")
             db.execSQL("ALTER TABLE memos ADD COLUMN comment_count INTEGER NOT NULL DEFAULT 0")
         }
+        // v3 -> v4: meta 键值表——本地同步状态（增量同步阈值）。不存配置文件：
+        // 配置保存会重写它，而阈值需要跨启动存活、且配置变更时显式清除。
+        if (oldVersion < 4) db.execSQL("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
     }
 
     private val columns = "id, content, visibility, create_time, update_time, state, attachments, parent, comment_count"
@@ -175,6 +179,23 @@ class MemoStore(context: Context) : SQLiteOpenHelper(context, "memos.db", null, 
             "state = ? AND id NOT IN (${ids.joinToString(",") { "?" }})",
             arrayOf(STATE_SYNCED) + ids,
         )
+    }
+
+    /** 本地同步状态（如增量同步阈值）；没存过返回 null。 */
+    fun getMeta(key: String): String? =
+        readableDatabase.rawQuery("SELECT value FROM meta WHERE key = ?", arrayOf(key))
+            .use { c -> if (c.moveToFirst()) c.getString(0) else null }
+
+    fun setMeta(key: String, value: String) {
+        writableDatabase.insertWithOnConflict(
+            "meta", null,
+            ContentValues().apply { put("key", key); put("value", value) },
+            SQLiteDatabase.CONFLICT_REPLACE,
+        )
+    }
+
+    fun clearMeta(key: String) {
+        writableDatabase.delete("meta", "key = ?", arrayOf(key))
     }
 
     companion object {

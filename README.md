@@ -15,8 +15,7 @@ made comments memos with a `parent`.
   `parent` since 26.10). The list shows a 💬 count; deleting a comment is web-only.
 - **Offline-first**: notes are cached in local SQLite; the app starts by pulling the 20 newest and works fine offline.
 - **Offline drafts**: saving without a connection stores the note locally, marked *draft*; the next manual sync uploads it.
-- **Sync** button: pushes pending drafts, pulls everything into the cache, and drops notes deleted on the server.
-- **Quick** sync: pushes pending drafts and pulls the 20 most recent notes — fast, no full reconciliation (server-side deletions still need **Sync**).
+- **Sync** button: pushes pending drafts and refreshes the cache. The first sync (and after changing the server config) pulls everything and drops notes deleted on the server; later syncs are **incremental** — only notes updated since the last sync, so server-side deletions are not reconciled until the next full sync.
 - **Search**: space-separated keywords, all must match (SQL `AND`, case-insensitive substring) over the local cache.
 - **Sorting**: drafts first, then by update time, then create time.
 
@@ -34,6 +33,6 @@ CI (GitHub Actions, `.github/workflows/android.yml`) runs the unit tests and pub
 
 - Plaintext `http://` server URLs are allowed (with a warning) — fine over Tailscale, prefer `https://` otherwise (`tailscale serve` gives a real certificate).
 - The token is stored in the app's private files dir; backups are disabled.
-- Server-side deletions clear from the local cache on the next manual sync (the startup 20-note pull doesn't prune); draft conflicts are last-write-wins.
+- Server-side deletions clear from the local cache on a full sync (the first sync, or after changing the server config; incremental sync and the startup 20-note pull don't prune); draft conflicts are last-write-wins.
 
 See [design.md](design.md) for the full design (Chinese).

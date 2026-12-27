@@ -25,6 +25,18 @@ class MemoStoreTest {
         Memo(name = "memos/$id", content = content, updateTime = update, createTime = create)
 
     @Test
+    fun metaRoundTrip() {
+        // 增量同步阈值存在 meta 表；配置保存时会被显式清除（下次同步全量重建基线）。
+        assertNull(store.getMeta("sync_threshold"))
+        store.setMeta("sync_threshold", "100")
+        assertEquals("100", store.getMeta("sync_threshold"))
+        store.setMeta("sync_threshold", "200") // 覆盖写
+        assertEquals("200", store.getMeta("sync_threshold"))
+        store.clearMeta("sync_threshold")
+        assertNull(store.getMeta("sync_threshold"))
+    }
+
+    @Test
     fun ordersByUpdateTimeThenCreateTime() {
         store.upsert(memo("a", "x", "2026-01-01T00:00:00Z"))
         store.upsert(memo("b", "y", "2026-03-01T00:00:00Z"))

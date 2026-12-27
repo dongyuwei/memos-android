@@ -6,6 +6,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import java.io.IOException
+import java.time.Instant
 import org.junit.Test
 
 class ApiTest {
@@ -130,6 +131,36 @@ class ApiTest {
         assertNull(normalizeServer("https://host/path"))
         assertEquals("https://host:5230", normalizeServer(" https://host:5230/ "))
         assertEquals("http://100.101.190.83:5230", normalizeServer("http://100.101.190.83:5230"))
+    }
+
+    @Test
+    fun incrementalThresholdUsesServerClockWithOverlap() {
+        val max = "2026-12-27T03:34:50Z"
+        val memos = listOf(
+            Memo(name = "memos/a", updateTime = max),
+            Memo(name = "memos/b", updateTime = "2026-12-26T00:00:00Z"),
+        )
+        val expected = Instant.parse(max).epochSecond - ListViewModel.SYNC_OVERLAP_SEC
+        // 首次（无阈值）：最大 updateTime − 重叠窗。
+        assertEquals(expected, ListViewModel.nextThreshold(null, memos))
+        // 单调：更旧的批次不把阈值拉回去。
+        assertEquals(expected, ListViewModel.nextThreshold(expected, listOf(Memo(name = "memos/c", updateTime = "2026-12-01T00:00:00Z"))))
+        // 更新的批次推进它。
+        val newer = "2026-12-28T00:00:00Z"
+        assertEquals(
+            Instant.parse(newer).epochSecond - ListViewModel.SYNC_OVERLAP_SEC,
+            ListViewModel.nextThreshold(expected, listOf(Memo(name = "memos/d", updateTime = newer))),
+        )
+        // 空批次 / 坏 updateTime：保持当前阈值；空 + 无阈值 → 0（等价于拉全集）。
+        assertEquals(expected, ListViewModel.nextThreshold(expected, emptyList()))
+        assertEquals(expected, ListViewModel.nextThreshold(expected, listOf(Memo(name = "memos/e", updateTime = ""))))
+        assertEquals(0L, ListViewModel.nextThreshold(null, emptyList()))
+    }
+
+    @Test
+    fun incrementalFilterShape() {
+        // 26.11.3 实测可用：timestamp(epoch) + 比较运算符；list() 会照常 URL 编码这个 filter。
+        assertEquals("updated_ts > timestamp(1735290000)", ListViewModel.incrementalFilter(1735290000))
     }
 
     @Test

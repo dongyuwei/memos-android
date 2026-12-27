@@ -9,6 +9,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.IOException
+import java.time.Instant
 
 data class ListState(
     val rows: List<LocalMemo> = emptyList(),
@@ -36,7 +37,7 @@ class ListViewModel : ViewModel() {
     private fun emit(store: MemoStore, error: String? = null) =
         _state.update { it.copy(rows = store.list(), busy = false, error = error) }
 
-    /** 推本地草稿：local_ → POST 创建并换服务器 id；服务器 id → PATCH。快速/全量同步共用。 */
+    /** 推本地草稿：local_ → POST 创建并换服务器 id；服务器 id → PATCH。 */
     private fun pushDrafts(store: MemoStore, api: MemosApi) {
         store.drafts().forEach { local ->
             if (local.id.startsWith("local_")) {
@@ -59,25 +60,6 @@ class ListViewModel : ViewModel() {
         // were deleted server-side. A full page can't tell deleted from merely older than
         // the window — 同步 does.
         if (resp.memos.size < pageSize) store.pruneSyncedMissing(resp.memos.map { it.id })
-    }
-
-    /** 快速同步：推草稿 + 拉最新 20 条。轻量快速，但不对账全量——服务器侧的删除仍需“同步”。 */
-    fun quickSync(store: MemoStore, settings: Settings) {
-        viewModelScope.launch {
-            _state.update { it.copy(busy = true) }
-            try {
-                withContext(Dispatchers.IO) {
-                    // 同一个实例：主地址挂掉时推草稿就已完成切换，拉取直接粘住备用地址。
-                    val api = api(settings)
-                    pushDrafts(store, api)
-                    pullRecent(store, api)
-                }
-            } catch (e: Exception) {
-                emit(store, "快速同步失败（本地内容保留）：${e.message}")
-                return@launch
-            }
-            emit(store)
-        }
     }
 
     /** First launch of the list screen: render the local cache right away, then pull the 20 newest. */
@@ -104,7 +86,7 @@ class ListViewModel : ViewModel() {
         }
     }
 
-    /** Manual sync: push pending drafts, then pull everything into the cache. */
+    /** 手动同步：推草稿，然后刷新缓存。首次（或配置保存后）全量 + 删除对账；之后增量，只拉更新过的。 */
     fun syncAll(store: MemoStore, settings: Settings) {
         viewModelScope.launch {
             _state.update { it.copy(busy = true) }
@@ -112,14 +94,16 @@ class ListViewModel : ViewModel() {
                 withContext(Dispatchers.IO) {
                     val api = api(settings)
                     pushDrafts(store, api)
+                    val threshold = store.getMeta(META_SYNC_THRESHOLD)?.toLongOrNull()
                     val all = mutableListOf<Memo>()
                     var token: String? = null
                     do {
                         // 1000 = 服务端 MaxPageSize（多要会被钳制）：2233 条 12 请求 → 3，
-                        // 高 RTT 网络下省的是往返次数。
-                        // filter = null: comments are memos too and get cached,
-                        // so the prune below sees every row the server has.
-                        val resp = api.list(pageSize = 1000, pageToken = token, filter = null)
+                        // 高 RTT 网络下省的是往返次数。增量通常只有一页。
+                        // 全量 filter=null（评论也是 memo 也要缓存，prune 要看见每一行）；
+                        // 增量 updated_ts > 阈值（评论也有 updated_ts，一并拉到）。
+                        val filter = if (threshold == null) null else incrementalFilter(threshold)
+                        val resp = api.list(pageSize = 1000, pageToken = token, filter = filter)
                         all += resp.memos
                         token = resp.nextPageToken.ifEmpty { null }
                     } while (token != null)
@@ -127,8 +111,13 @@ class ListViewModel : ViewModel() {
                     // autocommit (bench: 2233 rows, 1.9s → 0.27s). Fetch stays outside the
                     // transaction; prune runs as its own tiny transaction afterwards.
                     store.upsertAll(all)
-                    // Full list pulled: prune rows deleted on the server since last sync.
-                    store.pruneSyncedMissing(all.map { it.id })
+                    if (threshold == null) {
+                        // Full list pulled: prune rows deleted on the server since last sync.
+                        store.pruneSyncedMissing(all.map { it.id })
+                    }
+                    // 增量证明不了删除（删除不留足迹，缺席只有对着全集才有意义），只有全量路径 prune。
+                    // 阈值只在拉取成功后写：失败下次同步重付同一窗口，不丢更新。
+                    store.setMeta(META_SYNC_THRESHOLD, nextThreshold(threshold, all).toString())
                 }
             } catch (e: Exception) {
                 emit(store, "同步失败（本地内容保留）：${e.message}")
@@ -200,5 +189,28 @@ class ListViewModel : ViewModel() {
             emit(store)
             onResult(result)
         }
+    }
+
+    companion object {
+        const val META_SYNC_THRESHOLD = "sync_threshold"
+
+        /** 增量重叠窗（秒）：覆盖分页竞态（几秒）与同秒并列更新；重拉无害（upsert 幂等）。 */
+        const val SYNC_OVERLAP_SEC = 60L
+
+        /**
+         * 下一次增量阈值 = max(当前阈值, 本批最大 updateTime − 重叠窗)，epoch 秒。
+         * updateTime 来自服务端，阈值因此就在服务端时钟域——没有手机与服务器的钟差问题；
+         * 重叠窗补分页竞态：翻页途中被更新的 memo 可能错过它那一页，它的 updateTime 落在
+         * 最近几秒内，下一轮会被重新拉到。
+         */
+        fun nextThreshold(current: Long?, memos: List<Memo>): Long {
+            val maxUpdate = memos.mapNotNull { runCatching { Instant.parse(it.updateTime).epochSecond }.getOrNull() }.maxOrNull()
+            if (maxUpdate == null) return current ?: 0L
+            val candidate = maxUpdate - SYNC_OVERLAP_SEC
+            return if (current == null) candidate else maxOf(current, candidate)
+        }
+
+        /** memos 过滤：阈值之后更新过的。timestamp(epoch) + 比较运算符在 26.11.3 实测可用；list() 会照常 URL 编码。 */
+        fun incrementalFilter(thresholdEpochSec: Long) = "updated_ts > timestamp($thresholdEpochSec)"
     }
 }

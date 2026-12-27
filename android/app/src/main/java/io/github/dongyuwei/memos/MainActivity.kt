@@ -96,6 +96,7 @@ class MainActivity : ComponentActivity() {
                         when (val s = screen) {
                             Screen.Setup -> SetupScreen(
                                 settings = settings,
+                                store = store,
                                 onBack = { screen = Screen.List },
                                 onConnected = { screen = Screen.List },
                             )
@@ -144,7 +145,7 @@ internal fun sharedContent(intent: Intent): ShareContent? {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun SetupScreen(settings: Settings, onBack: () -> Unit, onConnected: () -> Unit) {
+private fun SetupScreen(settings: Settings, store: MemoStore, onBack: () -> Unit, onConnected: () -> Unit) {
     var server by remember { mutableStateOf(settings.server ?: "") }
     var fallback by remember { mutableStateOf(settings.serverFallback ?: "") }
     var token by remember { mutableStateOf(settings.token ?: "") }
@@ -230,6 +231,9 @@ private fun SetupScreen(settings: Settings, onBack: () -> Unit, onConnected: () 
                                         // 主地址连不上（连接超时 5s）会自动试备用地址，任一通即视为连接成功。
                                         withContext(Dispatchers.IO) { MemosApi(listOfNotNull(s, f), token.trim()).list(pageSize = 1) }
                                         settings.save(s, token.trim(), f)
+                                        // 配置变了（服务器或 token）→ 旧增量阈值不再适用，
+                                        // 下次同步全量重建基线（含删除对账）。
+                                        store.clearMeta(ListViewModel.META_SYNC_THRESHOLD)
                                         onConnected()
                                     } catch (e: Exception) {
                                         error = "连接失败：${e.message}"
@@ -293,9 +297,6 @@ private fun MemoListScreen(
                 },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = cs.background),
                 actions = {
-                    TextButton(enabled = !state.busy, onClick = { vm.quickSync(store, settings) }) {
-                        Text("快速")
-                    }
                     TextButton(enabled = !state.busy, onClick = { vm.syncAll(store, settings) }) {
                         Text(if (state.busy) "同步中…" else "同步")
                     }
