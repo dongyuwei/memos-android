@@ -16,6 +16,7 @@ made comments memos with a `parent`.
 - **Offline-first**: notes are cached in local SQLite; the app starts by pulling the 20 newest and works fine offline.
 - **Offline drafts**: saving without a connection stores the note locally, marked *draft*; the next manual sync uploads it.
 - **Sync** button: pushes pending drafts, pulls everything into the cache, and drops notes deleted on the server.
+- **Quick** sync: pushes pending drafts and pulls the 20 most recent notes — fast, no full reconciliation (server-side deletions still need **Sync**).
 - **Search**: space-separated keywords, all must match (SQL `AND`, case-insensitive substring) over the local cache.
 - **Sorting**: drafts first, then by update time, then create time.
 

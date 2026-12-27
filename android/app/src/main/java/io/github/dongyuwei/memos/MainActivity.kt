@@ -293,6 +293,9 @@ private fun MemoListScreen(
                 },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = cs.background),
                 actions = {
+                    TextButton(enabled = !state.busy, onClick = { vm.quickSync(store, settings) }) {
+                        Text("快速")
+                    }
                     TextButton(enabled = !state.busy, onClick = { vm.syncAll(store, settings) }) {
                         Text(if (state.busy) "同步中…" else "同步")
                     }

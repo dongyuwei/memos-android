@@ -36,6 +36,50 @@ class ListViewModel : ViewModel() {
     private fun emit(store: MemoStore, error: String? = null) =
         _state.update { it.copy(rows = store.list(), busy = false, error = error) }
 
+    /** 推本地草稿：local_ → POST 创建并换服务器 id；服务器 id → PATCH。快速/全量同步共用。 */
+    private fun pushDrafts(store: MemoStore, api: MemosApi) {
+        store.drafts().forEach { local ->
+            if (local.id.startsWith("local_")) {
+                // 评论草稿带 parent，创建时必须一起带上（parent 之后不可改）。
+                store.adoptAfterCreate(
+                    local.id,
+                    api.create(local.memo.content, local.memo.parent.ifEmpty { null }),
+                )
+            } else {
+                store.upsert(api.update(local.id, local.memo.content))
+            }
+        }
+    }
+
+    /** 拉最新 pageSize 条入缓存。不带 filter：评论也是 memo，也要一并缓存。 */
+    private fun pullRecent(store: MemoStore, api: MemosApi, pageSize: Int = 20) {
+        val resp = api.list(pageSize = pageSize, filter = null)
+        store.upsertAll(resp.memos)
+        // A short response means we hold the whole list, so synced rows missing from it
+        // were deleted server-side. A full page can't tell deleted from merely older than
+        // the window — 同步 does.
+        if (resp.memos.size < pageSize) store.pruneSyncedMissing(resp.memos.map { it.id })
+    }
+
+    /** 快速同步：推草稿 + 拉最新 20 条。轻量快速，但不对账全量——服务器侧的删除仍需“同步”。 */
+    fun quickSync(store: MemoStore, settings: Settings) {
+        viewModelScope.launch {
+            _state.update { it.copy(busy = true) }
+            try {
+                withContext(Dispatchers.IO) {
+                    // 同一个实例：主地址挂掉时推草稿就已完成切换，拉取直接粘住备用地址。
+                    val api = api(settings)
+                    pushDrafts(store, api)
+                    pullRecent(store, api)
+                }
+            } catch (e: Exception) {
+                emit(store, "快速同步失败（本地内容保留）：${e.message}")
+                return@launch
+            }
+            emit(store)
+        }
+    }
+
     /** First launch of the list screen: render the local cache right away, then pull the 20 newest. */
     fun boot(store: MemoStore, settings: Settings) {
         if (booted) return
@@ -50,15 +94,7 @@ class ListViewModel : ViewModel() {
             _state.update { it.copy(busy = true) }
             try {
                 withContext(Dispatchers.IO) {
-                    val pageSize = 20
-                    // No filter: comments are cached too, and the prune below is
-                    // only safe against a list that holds every kind of row.
-                    val resp = api(settings).list(pageSize = pageSize, filter = null)
-                    store.upsertAll(resp.memos)
-                    // A short response means we hold the whole list, so synced
-                    // rows missing from it were deleted server-side. A full page
-                    // can't tell deleted from merely older than the window — 同步 does.
-                    if (resp.memos.size < pageSize) store.pruneSyncedMissing(resp.memos.map { it.id })
+                    pullRecent(store, api(settings))
                 }
             } catch (e: Exception) {
                 emit(store, "刷新失败，显示本地缓存：${e.message}")
@@ -75,17 +111,7 @@ class ListViewModel : ViewModel() {
             try {
                 withContext(Dispatchers.IO) {
                     val api = api(settings)
-                    store.drafts().forEach { local ->
-                        if (local.id.startsWith("local_")) {
-                            // 评论草稿带 parent，创建时必须一起带上（parent 之后不可改）。
-                            store.adoptAfterCreate(
-                                local.id,
-                                api.create(local.memo.content, local.memo.parent.ifEmpty { null }),
-                            )
-                        } else {
-                            store.upsert(api.update(local.id, local.memo.content))
-                        }
-                    }
+                    pushDrafts(store, api)
                     val all = mutableListOf<Memo>()
                     var token: String? = null
                     do {
