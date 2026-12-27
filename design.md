@@ -22,7 +22,7 @@
 - 附件上传、图片粘贴、标签、reactions。
 - ~~远程图片渲染~~ 已实现（2026-12-20）：v0.29 的图片在 memo 的 `attachments` 字段里（不在正文 markdown），列表接口就会带回；客户端按 `/file/{attachment.name}/{filename}` + PAT 下载到 `filesDir/images/` 缓存（sha1(url) 命名）后用 Compose Image 显示，降采样长边 ≤1080，下载过离线可看。不引 Coil/Markwon image 插件。编辑态仿 memos web 管理图片：缩略图列表 + 删除 + 上下移动 + 系统选择器插入（`OpenMultipleDocuments`），保存时先 `POST /api/attachments`（base64 JSON，同 web uploadService）上传新图，再 `PATCH /api/memos/{id}/attachments` 整体覆盖列表，最后 `DELETE /api/attachments/{id}` 清掉移除的。老笔记正文里内联的 `![](images/...)`（有道导入残留）服务器上并不存在（404），渲染为空白，不做处理。
 - 服务端全文搜索：目前只搜本地缓存（同步后可搜全量已缓存内容）。
-- 多账号 / 多服务器切换（配置只存一组）。
+- 多账号 / 多服务器手动切换（配置一组主备地址，见下）；PAT 共用。
 - 可见性（PUBLIC/PRIVATE）选择：创建时默认 PRIVATE，后续需要再加。
 - 增量同步、冲突处理：同步=全量拉取覆盖缓存；离线编辑的草稿以本地内容为准上传（后写覆盖）。
 
@@ -42,7 +42,7 @@
 | kotlinx-serialization-json | JSON | API 模型 + 请求体 |
 | Markwon (+ commonmark-tables) | 第二步的 Markdown 渲染 | 成熟的 view 库，经 `AndroidView` 嵌入 Compose。**不启用** raw-HTML 扩展，备忘内容里的 HTML 原样显示不执行。渲染前把单个换行补成硬换行（行尾两空格），与 memos web 的“单回车即换行”一致 |
 | **无 HTTP 库** | — | `HttpURLConnection` 手写约 30 行，CRUD 五个端点够用，不引入 OkHttp/Retrofit |
-| **无 DataStore** | — | 配置只有两个字符串，直接存 app 私有目录的 properties 文件（沙箱内，root/adb 之外不可读） |
+| **无 DataStore** | — | 配置只有三个字符串（主地址 / 备用地址 / PAT），直接存 app 私有目录的 properties 文件（沙箱内，root/adb 之外不可读） |
 
 版本目录、wrapper（Gradle 9.1）、`debug.keystore` 固定签名策略：从 samadhi 复制。
 
@@ -119,7 +119,8 @@ ViewModel 状态直接放各 Screen 的顶层 `remember`/`collect` 里，不建�
 
 ## 5. UI
 
-- **设置**：首屏无配置时显示，输入服务器地址、PAT，“测试连接”即 `GET /api/memos?page_size=1`。列表顶栏“设置”进入同一界面：预填已存内容（token 掩码显示），可“返回主界面”不改配置；改完点“连接”即覆盖保存。
+- **设置**：首屏无配置时显示，输入主服务器地址、可选的备用服务器地址、PAT，“测试连接”即 `GET /api/memos?page_size=1`（主地址超时 10s 后自动试备用，任一通即保存）。列表顶栏“设置”进入同一界面：预填已存内容（token 掩码显示），可“返回主界面”不改配置；改完点“连接”即覆盖保存。
+- **主备地址**：`Settings.servers` = 主地址优先、备用其次（`serverFallback` 键缺失时旧配置照常只用主地址）。`MemosApi` 收地址列表：只有 `IOException`（连接/读超时、拒绝、未知主机）才切下一台，HTTP 错误不切（服务器已应答，后端同一台、PAT 同一枚）；切换后在本 `MemosApi` 实例内粘住备用地址，避免分页同步每页重付 10s 超时，下一次操作新建实例重新探测主地址。两台超时各 10s（`SERVER_TIMEOUT_MS`，`JdkHttpSender` 连接与读超时）。图片下载同样按主备地址逐个尝试。
 - **列表**：LazyColumn，倒序按 `updateTime`；顶栏仅“同步”一个网络按钮（手动轻量刷新已移除——20 条窗口分不清“已删”和“窗口外”，与“同步”并存只制造困惑；启动时自动轻量拉取保留）；FAB 新建；条目显示内容前几行 + 时间，点击进入查看。
 - **查看**：Markwon 渲染（第一步阶段临时显示原文）。顶栏：编辑 / 删除。
 - **编辑**：`BasicTextField` 多行原文；保存 → PATCH，取消即丢弃。第二步的"查看/编辑切换"就是同一页面的两种显示模式。
@@ -155,7 +156,7 @@ ViewModel 状态直接放各 Screen 的顶层 `remember`/`collect` 里，不建�
 | 渲染 XSS | Markwon 不启用 raw-HTML 扩展；无 WebView |
 | Token 泄漏 | 全链路不打印 token，异常信息不含 Authorization 头 |
 | PAT 权限 | memos PAT 无 scope 细分＝账号全权。建议为本 App 单独建 PAT，泄露时单独吊销 |
-| 输入边界 | 服务器地址校验 scheme 必须 http/https、去尾部斜杠 |
+| 输入边界 | 主/备用地址校验 scheme 必须 http/https、去尾部斜杠；备用地址与主地址相同则拒绝 |
 
 不做 instrumentation 测试、不做 UI 测试（YAGNI）。
 

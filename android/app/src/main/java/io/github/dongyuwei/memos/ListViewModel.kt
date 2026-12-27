@@ -30,7 +30,8 @@ class ListViewModel : ViewModel() {
     val state: StateFlow<ListState> = _state
     private var booted = false
 
-    private fun api(settings: Settings) = MemosApi(settings.server!!, settings.token!!)
+    // 主备地址列表：一次操作内一个实例，切换后粘住备用地址（分页同步不每页重付超时）。
+    private fun api(settings: Settings) = MemosApi(settings.servers, settings.token!!)
 
     private fun emit(store: MemoStore, error: String? = null) =
         _state.update { it.copy(rows = store.list(), busy = false, error = error) }

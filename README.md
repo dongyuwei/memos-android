@@ -8,7 +8,7 @@ made comments memos with a `parent`.
 
 ## Features
 
-- **Connect** with a server URL and a personal access token (`memos_pat_...`).
+- **Connect** with a server URL and a personal access token (`memos_pat_...`). Optionally configure a **fallback server**: if the primary is unreachable (10s timeout), requests automatically switch to the fallback (same backend, same token), and stick to it for the rest of the operation.
 - **List & edit** notes in raw Markdown; existing notes open **rendered** (Markwon), tap *Edit* to go back to source.
 - **Full CRUD** against the memos REST API (`/api`).
 - **Comments**: read and write, on the note's own screen (a comment is a memo with a

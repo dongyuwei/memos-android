@@ -4,6 +4,8 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
+import java.io.IOException
 import org.junit.Test
 
 class ApiTest {
@@ -128,6 +130,62 @@ class ApiTest {
         assertNull(normalizeServer("https://host/path"))
         assertEquals("https://host:5230", normalizeServer(" https://host:5230/ "))
         assertEquals("http://100.101.190.83:5230", normalizeServer("http://100.101.190.83:5230"))
+    }
+
+    @Test
+    fun failoverOnIoExceptionAndSticksToFallback() {
+        val calls = mutableListOf<String>()
+        val api = MemosApi(listOf("http://primary:5230/", "http://fallback:5230"), "memos_pat_test") { req ->
+            calls += req.url
+            if (req.url.startsWith("http://primary")) throw IOException("connect timed out")
+            HttpResponse(200, "{\"memos\":[]}")
+        }
+        api.list(pageSize = 1)
+        assertEquals(2, calls.size)
+        assertTrue(calls[0].startsWith("http://primary:5230/api/memos"))
+        assertTrue(calls[1].startsWith("http://fallback:5230/api/memos"))
+        // 粘住备用地址：第二个请求不再给主地址付 10s 超时。
+        api.list(pageSize = 1)
+        assertEquals(3, calls.size)
+        assertTrue(calls[2].startsWith("http://fallback:5230/api/memos"))
+    }
+
+    @Test
+    fun httpErrorDoesNotFailover() {
+        val calls = mutableListOf<String>()
+        val api = MemosApi(listOf("http://primary:5230", "http://fallback:5230"), "memos_pat_test") { req ->
+            calls += req.url
+            HttpResponse(401, """{"message":"bad token"}""")
+        }
+        val e = assertThrows(ApiException::class.java) { api.list(pageSize = 1) }
+        assertEquals(401, e.httpCode)
+        assertEquals(1, calls.size) // 服务器已应答，不试备用地址
+    }
+
+    @Test
+    fun failoverThrowsLastIoExceptionWhenBothDown() {
+        val api = MemosApi(listOf("http://primary:5230", "http://fallback:5230"), "memos_pat_test") { req ->
+            throw IOException(if (req.url.contains("primary")) "primary down" else "fallback down")
+        }
+        val e = assertThrows(IOException::class.java) { api.list(pageSize = 1) }
+        assertEquals("fallback down", e.message)
+    }
+
+    @Test
+    fun settingsFallbackRoundTrip() {
+        val dir = kotlin.io.path.createTempDirectory().toFile()
+        try {
+            val s = Settings.forDir(dir)
+            s.save("https://primary:5230/", "memos_pat_x", "http://fallback:5230/")
+            assertEquals("https://primary:5230", s.server)
+            assertEquals("http://fallback:5230", s.serverFallback)
+            assertEquals(listOf("https://primary:5230", "http://fallback:5230"), s.servers)
+            s.save("https://primary:5230", "memos_pat_x") // 不传备用即清掉
+            assertNull(s.serverFallback)
+            assertEquals(listOf("https://primary:5230"), s.servers)
+        } finally {
+            dir.deleteRecursively()
+        }
     }
 
     @Test

@@ -146,6 +146,7 @@ internal fun sharedContent(intent: Intent): ShareContent? {
 @Composable
 private fun SetupScreen(settings: Settings, onBack: () -> Unit, onConnected: () -> Unit) {
     var server by remember { mutableStateOf(settings.server ?: "") }
+    var fallback by remember { mutableStateOf(settings.serverFallback ?: "") }
     var token by remember { mutableStateOf(settings.token ?: "") }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -193,6 +194,18 @@ private fun SetupScreen(settings: Settings, onBack: () -> Unit, onConnected: () 
                         )
                     }
                     OutlinedTextField(
+                        value = fallback, onValueChange = { fallback = it },
+                        label = { Text("备用服务器地址（可选），主地址超时后自动切换") },
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.fillMaxWidth(), singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                    )
+                    if (fallback.startsWith("http://")) {
+                        Notice(
+                            "⚠ 备用地址为明文 http：内容和 Access Token 不加密。仅在加密链路下使用，推荐 https。",
+                            cs.errorContainer, cs.onErrorContainer,
+                        )
+                    }
+                    OutlinedTextField(
                         value = token, onValueChange = { token = it },
                         label = { Text("Access Token (memos_pat_...)") },
                         visualTransformation = PasswordVisualTransformation(),
@@ -205,14 +218,18 @@ private fun SetupScreen(settings: Settings, onBack: () -> Unit, onConnected: () 
                             enabled = !busy,
                             onClick = {
                                 val s = normalizeServer(server)
-                                if (s == null) { error = "地址必须以 http:// 或 https:// 开头"; return@Button }
+                                if (s == null) { error = "主地址必须以 http:// 或 https:// 开头"; return@Button }
+                                val f = if (fallback.isBlank()) null else normalizeServer(fallback)
+                                if (fallback.isNotBlank() && f == null) { error = "备用地址必须以 http:// 或 https:// 开头"; return@Button }
+                                if (f == s) { error = "备用地址与主地址相同"; return@Button }
                                 if (token.isBlank()) { error = "请输入 Access Token"; return@Button }
                                 error = null
                                 busy = true
                                 scope.launch {
                                     try {
-                                        withContext(Dispatchers.IO) { MemosApi(s, token.trim()).list(pageSize = 1) }
-                                        settings.save(s, token.trim())
+                                        // 主地址超时（10s）会自动试备用地址，任一通即视为连接成功。
+                                        withContext(Dispatchers.IO) { MemosApi(listOfNotNull(s, f), token.trim()).list(pageSize = 1) }
+                                        settings.save(s, token.trim(), f)
                                         onConnected()
                                     } catch (e: Exception) {
                                         error = "连接失败：${e.message}"
@@ -268,7 +285,7 @@ private fun MemoListScreen(
                     Column {
                         Text("memos", style = MaterialTheme.typography.titleLarge)
                         Text(
-                            settings.server?.substringAfter("://").orEmpty(),
+                            settings.servers.joinToString(" · ") { it.substringAfter("://") },
                             style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant,
                             maxLines = 1, overflow = TextOverflow.Ellipsis,
                         )
@@ -432,7 +449,7 @@ private fun MemoEditScreen(
     val vm: ListViewModel = viewModel()
     val state by vm.state.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
-    val server = settings.server.orEmpty()
+    val servers = settings.servers
     val token = settings.token.orEmpty()
     val pickImages = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         items = items + uris.map { pendingItem(context, it) }
@@ -480,7 +497,7 @@ private fun MemoEditScreen(
                                         scope.launch {
                                             try {
                                                 val fresh = withContext(Dispatchers.IO) {
-                                                    val api = MemosApi(server, token)
+                                                    val api = MemosApi(servers, token)
                                                     persistImages(api, r.memo.id, items, removed) { uri ->
                                                         context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: ByteArray(0)
                                                     }
@@ -528,7 +545,7 @@ private fun MemoEditScreen(
                     items.forEachIndexed { i, item ->
                         ImgRow(
                             item = item, index = i, count = items.size,
-                            server = server, token = token,
+                            servers = servers, token = token,
                             onUp = {
                                 val l = items.toMutableList()
                                 val t = l[i - 1]; l[i - 1] = l[i]; l[i] = t
@@ -553,7 +570,7 @@ private fun MemoEditScreen(
                 attachments
                     .filter { it.type.startsWith("image/") }
                     .forEach { att ->
-                        AttachmentImage(server, token, att, Modifier.padding(horizontal = 12.dp, vertical = 6.dp), onSaved = onError)
+                        AttachmentImage(servers, token, att, Modifier.padding(horizontal = 12.dp, vertical = 6.dp), onSaved = onError)
                     }
                 // 评论：26.10 起评论就是带 parent 的 memo，没有单独的接口。
                 if (existing != null) CommentSection(store, settings, existing, onError)
@@ -569,7 +586,7 @@ private fun MemoEditScreen(
  */
 @Composable
 private fun CommentSection(store: MemoStore, settings: Settings, memo: LocalMemo, onError: (String) -> Unit) {
-    val server = settings.server.orEmpty()
+    val servers = settings.servers
     val token = settings.token.orEmpty()
     val scope = rememberCoroutineScope()
     val vm: ListViewModel = viewModel()
@@ -584,7 +601,7 @@ private fun CommentSection(store: MemoStore, settings: Settings, memo: LocalMemo
     fun pull() = scope.launch {
         try {
             withContext(Dispatchers.IO) {
-                val api = MemosApi(server, token)
+                val api = MemosApi(servers, token)
                 val fresh = api.comments(memo.memo.id)
                 // 完整列表（没被 page_size 截断）才敢据此丢掉服务器上已删的评论，
                 // 否则 web 上删掉的评论会一直挂在 App 里，点删除还会撞 404。
@@ -687,7 +704,7 @@ private fun CommentSection(store: MemoStore, settings: Settings, memo: LocalMemo
                     scope.launch {
                         try {
                             withContext(Dispatchers.IO) {
-                                MemosApi(server, token).create(body, parent = "memos/${memo.memo.id}")
+                                MemosApi(servers, token).create(body, parent = "memos/${memo.memo.id}")
                             }
                             text = ""
                             pull() // 重新拉评论，父备忘的 commentCount 也跟着更新
@@ -712,7 +729,7 @@ private fun CommentSection(store: MemoStore, settings: Settings, memo: LocalMemo
 @Composable
 private fun ImgRow(
     item: ImgItem, index: Int, count: Int,
-    server: String, token: String,
+    servers: List<String>, token: String,
     onUp: () -> Unit, onDown: () -> Unit, onRemove: () -> Unit,
 ) {
     Row(
@@ -721,7 +738,7 @@ private fun ImgRow(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         when (item) {
-            is ImgItem.Existing -> ThumbImage(server, token, item.att)
+            is ImgItem.Existing -> ThumbImage(servers, token, item.att)
             is ImgItem.Pending -> UriThumbImage(item.uri)
         }
         Text(

@@ -5,6 +5,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import java.io.File
+import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.Base64
@@ -27,13 +28,16 @@ fun interface HttpSender {
     fun send(req: HttpRequest): HttpResponse
 }
 
+/** 每台服务器的超时：主服务器不通时最多等 10s 就切备用。 */
+const val SERVER_TIMEOUT_MS = 10_000
+
 /** Production sender. Never log req.headers: they contain the PAT. */
 object JdkHttpSender : HttpSender {
     override fun send(req: HttpRequest): HttpResponse {
         val conn = (URL(req.url).openConnection() as HttpURLConnection).apply {
             requestMethod = req.method
-            connectTimeout = 10_000
-            readTimeout = 15_000
+            connectTimeout = SERVER_TIMEOUT_MS
+            readTimeout = SERVER_TIMEOUT_MS
             req.headers.forEach { (k, v) -> setRequestProperty(k, v) }
             if (req.body != null) doOutput = true
         }
@@ -54,10 +58,25 @@ object JdkHttpSender : HttpSender {
  * returns 410 Gone since 26.10.0.
  */
 class MemosApi(
-    private val server: String,
+    private val servers: List<String>,
     private val token: String,
     private val sender: HttpSender = JdkHttpSender,
 ) {
+    /** 单服务器调用的兼容入口。 */
+    constructor(server: String, token: String, sender: HttpSender = JdkHttpSender) :
+        this(listOf(server), token, sender)
+
+    init { require(servers.isNotEmpty()) { "at least one server is required" } }
+
+    // Currently believed-reachable server. Starts at the primary; an IOException
+    // (timeout / refused / unknown host) advances it and it *sticks* for the rest
+    // of this instance's life, so a multi-page sync doesn't pay the 10s timeout
+    // on every page. A fresh MemosApi re-probes the primary, so recovery is
+    // automatic on the next operation.
+    private var activeIndex = 0
+
+    /** Server a new request would go to first (primary, unless failover happened). */
+    val activeServer: String get() = servers[activeIndex]
     // explicitDefaults: visibility must always be sent; omitting it is fine
     // server-side but keeps the request identical to the curl-verified shape.
     // explicitNulls=false keeps a null parent (a top-level memo) out of the body.
@@ -142,9 +161,22 @@ class MemosApi(
             put("Authorization", "Bearer $token")
             if (body != null) put("Content-Type", "application/json")
         }
-        val resp = sender.send(HttpRequest(method, server.trimEnd('/') + path, headers, body))
-        if (resp.code !in 200..299) throw ApiException(resp.code, errorMessage(resp.code, resp.body))
-        return resp.body
+        var lastIo: IOException? = null
+        while (activeIndex < servers.size) {
+            try {
+                val resp = sender.send(HttpRequest(method, servers[activeIndex].trimEnd('/') + path, headers, body))
+                if (resp.code !in 200..299) throw ApiException(resp.code, errorMessage(resp.code, resp.body))
+                return resp.body
+            } catch (e: ApiException) {
+                // Server is reachable and answered; the same backend + PAT behind
+                // the fallback would answer the same. Don't fail over on 4xx/5xx.
+                throw e
+            } catch (e: IOException) {
+                lastIo = e
+                activeIndex++ // 切到下一台并粘住：后续请求直接走它，不再等主服务器超时
+            }
+        }
+        throw lastIo ?: IOException("no server configured")
     }
 
     private fun errorMessage(code: Int, text: String): String {
@@ -160,12 +192,18 @@ class MemosApi(
 /** Server URL + PAT in the app-private files dir. Sandbox protects it; no backup. */
 class Settings private constructor(private val file: File) {
     val server: String? get() = props().getProperty("server")?.takeIf { it.isNotEmpty() }
+    /** 备用服务器地址（可选）；旧配置没有此键，返回 null，主地址照常可用。 */
+    val serverFallback: String? get() = props().getProperty("serverFallback")?.takeIf { it.isNotEmpty() }
+    /** 主地址优先、备用其次，去重后的请求地址列表。 */
+    val servers: List<String> get() = listOfNotNull(server, serverFallback).distinct()
     val token: String? get() = props().getProperty("token")?.takeIf { it.isNotEmpty() }
 
-    fun save(server: String, token: String) {
+    fun save(server: String, token: String, fallbackServer: String? = null) {
         val p = Properties().apply {
             setProperty("server", server.trim().trimEnd('/'))
             setProperty("token", token.trim())
+            val fb = fallbackServer?.trim()?.trimEnd('/').orEmpty()
+            if (fb.isEmpty()) remove("serverFallback") else setProperty("serverFallback", fb)
         }
         file.writer().use { p.store(it, null) }
         file.setReadable(false, false)

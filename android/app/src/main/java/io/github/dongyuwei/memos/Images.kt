@@ -49,23 +49,33 @@ fun attachmentUrl(server: String, att: Attachment): String {
 private fun sha1Hex(s: String): String =
     MessageDigest.getInstance("SHA-1").digest(s.toByteArray()).joinToString("") { "%02x".format(it) }
 
-/** 下载到 dest（先写 .tmp 再改名，半截文件不会被当缓存）。失败静默：老笔记的图可能已不在服务器上。 */
-fun downloadImage(url: String, token: String, dest: File) {
+/**
+ * 从 urls（主、备用地址按序）逐个下载到 dest（先写 .tmp 再改名，半截文件不会被当缓存），
+ * 一台连不上就试下一台。失败静默：老笔记的图可能已不在服务器上。
+ */
+fun downloadImage(urls: List<String>, token: String, dest: File) {
     dest.parentFile?.mkdirs() // 缓存目录首次使用时不存在，不建则写 .tmp 直接抛异常
-    val conn = (URL(url).openConnection() as HttpURLConnection).apply {
-        connectTimeout = 15_000
-        readTimeout = 60_000
-        setRequestProperty("Authorization", "Bearer $token")
+    val tmp = File(dest.absolutePath + ".tmp")
+    for (url in urls) {
+        try {
+            val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                connectTimeout = SERVER_TIMEOUT_MS // 主服务器不通时尽快试备用地址
+                readTimeout = 60_000
+                setRequestProperty("Authorization", "Bearer $token")
+            }
+            try {
+                if (conn.responseCode !in 200..299) continue
+                conn.inputStream.use { input -> tmp.outputStream().use { input.copyTo(it) } }
+                if (tmp.renameTo(dest)) return
+                dest.delete()
+            } finally {
+                conn.disconnect()
+            }
+        } catch (_: Exception) {
+            // 试下一台地址
+        }
     }
-    try {
-        if (conn.responseCode !in 200..299) return
-        val tmp = File(dest.absolutePath + ".tmp")
-        conn.inputStream.use { input -> tmp.outputStream().use { input.copyTo(it) } }
-        if (!tmp.renameTo(dest)) dest.delete()
-    } catch (_: Exception) {
-    } finally {
-        conn.disconnect()
-    }
+    if (tmp.exists()) tmp.delete()
 }
 
 /** 降采样到长边 ≤1080 再解码，防止手机大图（几 MB 的截图）解码卡顿/占爆内存。 */
@@ -85,23 +95,24 @@ fun decodeScaled(f: File, maxDim: Int = 1080): Bitmap? {
  * ponytail: 每张图常驻内存直到页面销毁，
  * 备忘图片量级（个位数/条）够用，真卡了再换 LazyColumn + 按需解码。
  */@Composable
-fun AttachmentImage(server: String, token: String, att: Attachment, modifier: Modifier = Modifier, onSaved: (String) -> Unit = {}) {
+fun AttachmentImage(servers: List<String>, token: String, att: Attachment, modifier: Modifier = Modifier, onSaved: (String) -> Unit = {}) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var bitmap by remember(att.name) { mutableStateOf<Bitmap?>(null) }
-    var failed by remember(att.name) { mutableStateOf(false) }
-    LaunchedEffect(att.name) {
-        val url = attachmentUrl(server, att)
-        val f = File(context.filesDir, "images/${sha1Hex(url)}")
+    val urls = servers.map { attachmentUrl(it, att) }
+    // 缓存文件按主地址命名，与是否经备用地址下载无关。
+    val cacheFile = File(context.filesDir, "images/${sha1Hex(urls.firstOrNull().orEmpty())}")
+    var bitmap by remember(att.name, urls) { mutableStateOf<Bitmap?>(null) }
+    var failed by remember(att.name, urls) { mutableStateOf(false) }
+    LaunchedEffect(att.name, urls) {
         bitmap = withContext(Dispatchers.IO) {
-            if (!f.exists()) downloadImage(url, token, f)
-            if (f.exists()) decodeScaled(f) else null
+            if (!cacheFile.exists()) downloadImage(urls, token, cacheFile)
+            if (cacheFile.exists()) decodeScaled(cacheFile) else null
         }
         failed = bitmap == null
     }
     val b = bitmap
     if (b != null) {
-        val file = File(context.filesDir, "images/${sha1Hex(attachmentUrl(server, att))}")
+        val file = cacheFile
         Image(
             bitmap = b.asImageBitmap(),
             contentDescription = att.filename,
@@ -162,15 +173,15 @@ fun persistImages(api: MemosApi, memoId: String, items: List<ImgItem>, removed: 
 
 /** 编辑态缩略图（长边 ≤160），加载/失败时显示占位符。 */
 @Composable
-fun ThumbImage(server: String, token: String, att: Attachment, modifier: Modifier = Modifier.size(64.dp)) {
+fun ThumbImage(servers: List<String>, token: String, att: Attachment, modifier: Modifier = Modifier.size(64.dp)) {
     val context = LocalContext.current
-    var bmp by remember(att.name) { mutableStateOf<Bitmap?>(null) }
-    LaunchedEffect(att.name) {
-        val url = attachmentUrl(server, att)
-        val f = File(context.filesDir, "images/${sha1Hex(url)}")
+    val urls = servers.map { attachmentUrl(it, att) }
+    val cacheFile = File(context.filesDir, "images/${sha1Hex(urls.firstOrNull().orEmpty())}")
+    var bmp by remember(att.name, urls) { mutableStateOf<Bitmap?>(null) }
+    LaunchedEffect(att.name, urls) {
         bmp = withContext(Dispatchers.IO) {
-            if (!f.exists()) downloadImage(url, token, f)
-            if (f.exists()) decodeScaled(f, 160) else null
+            if (!cacheFile.exists()) downloadImage(urls, token, cacheFile)
+            if (cacheFile.exists()) decodeScaled(cacheFile, 160) else null
         }
     }
     Box(modifier, contentAlignment = Alignment.Center) {
