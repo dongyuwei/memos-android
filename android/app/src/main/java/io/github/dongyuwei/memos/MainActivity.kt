@@ -450,6 +450,8 @@ private fun MemoEditScreen(
         mutableStateOf(attachments.map { ImgItem.Existing(it) } + share?.uris.orEmpty().map { pendingItem(context, it) })
     }
     var uploading by remember { mutableStateOf(false) }
+    var confirmDelete by remember { mutableStateOf<LocalMemo?>(null) }
+    val cs = MaterialTheme.colorScheme
     val vm: ListViewModel = viewModel()
     val state by vm.state.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
@@ -533,8 +535,27 @@ private fun MemoEditScreen(
                 ) { Text(if (state.busy || uploading) "保存中…" else "保存") }
             } else {
                 Button(onClick = { editing = true }) { Text("编辑") }
+                if (existing != null) {
+                    TextButton(onClick = { confirmDelete = existing }) { Text("删除", color = cs.error) }
+                }
                 TextButton(onClick = onDone) { Text("返回") }
             }
+        }
+        confirmDelete?.let { target ->
+            AlertDialog(
+                onDismissRequest = { confirmDelete = null },
+                confirmButton = {
+                    TextButton(onClick = {
+                        confirmDelete = null
+                        vm.delete(store, settings, target) { r ->
+                            // 删除成功（含 ghost：服务器 404 视为已删）回列表；失败留在原地报错。
+                            if (r is SaveResult.Failed) onError(r.message) else onDone()
+                        }
+                    }) { Text("删除") }
+                },
+                dismissButton = { TextButton(onClick = { confirmDelete = null }) { Text("取消") } },
+                text = { Text(if (target.isDraft) "删除这条本地草稿？" else "删除这条备忘？服务器上的也会删除。") },
+            )
         }
         if (editing) {
             OutlinedTextField(
@@ -615,7 +636,13 @@ private fun CommentSection(store: MemoStore, settings: Settings, memo: LocalMemo
                 }
                 fresh.forEach { store.upsert(it) }
                 // 父备忘的 commentCount 也要跟着更新，卡片上的徽标才对。
-                store.upsert(api.get(memo.memo.id))
+                // 父备忘若已在服务器上被删（web 删的，增量不同步删除），get 会 404：
+                // 评论上面已对账为空，跳过徽标更新，别给用户弹吓人的错。
+                try {
+                    store.upsert(api.get(memo.memo.id))
+                } catch (e: ApiException) {
+                    if (e.httpCode != 404) throw e
+                }
             }
             comments = store.commentsOf(memo.memo.id)
         } catch (e: Exception) {

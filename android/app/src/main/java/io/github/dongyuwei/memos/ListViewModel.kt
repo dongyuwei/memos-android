@@ -157,7 +157,13 @@ class ListViewModel : ViewModel() {
                     else store.saveOfflineDraft(existing.id, content)
                     SaveResult.DraftSaved
                 } catch (e: ApiException) {
-                    SaveResult.Failed(e.message ?: "保存失败")
+                    if (e.httpCode == 404) {
+                        // Ghost：备忘在服务器上已被删（web 删的，增量不同步删除）。
+                        // 如实报错并指出去处；不落草稿（服务端拒绝不是网络问题，见上面的信任边界）。
+                        SaveResult.Failed("这条备忘已在服务器上删除，可在列表长按删除本地副本")
+                    } else {
+                        SaveResult.Failed(e.message ?: "保存失败")
+                    }
                 } catch (e: Exception) {
                     SaveResult.Failed(e.message ?: "保存失败")
                 }
@@ -179,6 +185,16 @@ class ListViewModel : ViewModel() {
                         api(settings).delete(local.id)
                         store.deleteLocal(local.id)
                         SaveResult.Deleted
+                    } catch (e: ApiException) {
+                        if (e.httpCode == 404) {
+                            // Ghost：服务器上已经没了（web 删的，增量同步对不了账，缓存里会残留）。
+                            // 本地副本一并删掉，用户看到的就是“删除成功”。
+                            // 26.11.3 实测：DELETE 不存在的 memo 返回 404 + "memo not found"。
+                            store.deleteLocal(local.id)
+                            SaveResult.Deleted
+                        } else {
+                            SaveResult.Failed(e.message ?: "删除失败")
+                        }
                     } catch (e: IOException) {
                         SaveResult.Failed("删除需要联网")
                     } catch (e: Exception) {

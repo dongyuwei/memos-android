@@ -33,6 +33,6 @@ CI (GitHub Actions, `.github/workflows/android.yml`) runs the unit tests and pub
 
 - Plaintext `http://` server URLs are allowed (with a warning) — fine over Tailscale, prefer `https://` otherwise (`tailscale serve` gives a real certificate).
 - The token is stored in the app's private files dir; backups are disabled.
-- Server-side deletions clear from the local cache on a full sync (the first sync, or after changing the server config; incremental sync and the startup 20-note pull don't prune); draft conflicts are last-write-wins.
+- Server-side deletions clear from the local cache on a full sync (the first sync, or after changing the server config; incremental sync and the startup 20-note pull don't prune). A note deleted on the web can still be deleted in the app: the server's 404 is treated as "already gone" and the local copy is removed. Draft conflicts are last-write-wins.
 
 See [design.md](design.md) for the full design (Chinese).
