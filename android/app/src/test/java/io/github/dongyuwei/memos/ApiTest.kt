@@ -144,10 +144,24 @@ class ApiTest {
         assertEquals(2, calls.size)
         assertTrue(calls[0].startsWith("http://primary:5230/api/memos"))
         assertTrue(calls[1].startsWith("http://fallback:5230/api/memos"))
-        // 粘住备用地址：第二个请求不再给主地址付 10s 超时。
+        // 粘住备用地址：第二个请求不再给主地址付连接超时。
         api.list(pageSize = 1)
         assertEquals(3, calls.size)
         assertTrue(calls[2].startsWith("http://fallback:5230/api/memos"))
+    }
+
+    @Test
+    fun singleServerFailsWithoutRetry() {
+        // 只配一台（或未配备用）：退化为 failover 之前的行为——试一次、不重试、不切换，
+        // 抛的是真实的 IOException 而不是兑底的 "no server configured"。
+        var calls = 0
+        val api = MemosApi(listOf("http://only:5230"), "memos_pat_test") {
+            calls++
+            throw IOException("connect timed out")
+        }
+        val e = assertThrows(IOException::class.java) { api.list(pageSize = 1) }
+        assertEquals("connect timed out", e.message)
+        assertEquals(1, calls)
     }
 
     @Test
