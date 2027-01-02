@@ -7,13 +7,17 @@ plugins {
 android {
   namespace = "io.github.dongyuwei.memos"
   compileSdk = 36
+  ndkVersion = "28.2.13676358"
   defaultConfig {
     applicationId = "io.github.dongyuwei.memos"
     minSdk = 30
     targetSdk = 36
+    // 语音输入（tinyasr）只构建 arm64：小米 10 Pro 与 arm64 模拟器都够用。
+    ndk { abiFilters += listOf("arm64-v8a") }
     // CI passes -PversionName/-PversionCode (e.g. from git run number).
-    versionCode = (project.findProperty("versionCode") as String?)?.toInt() ?: 1
-    versionName = (project.findProperty("versionName") as String?) ?: "0.1.0"
+    // 本地构建的默认值：发过一版给真机就要升 versionCode，否则同名同号看不出装的是新包。
+    versionCode = (project.findProperty("versionCode") as String?)?.toInt() ?: 2
+    versionName = (project.findProperty("versionName") as String?) ?: "0.2.0"
   }
 
   signingConfigs {
@@ -63,6 +67,12 @@ android {
     compose = true
     buildConfig = true
   }
+  externalNativeBuild {
+    cmake {
+      path = file("src/main/cpp/CMakeLists.txt")
+      version = "3.22.1"
+    }
+  }
   testOptions {
     unitTests.isIncludeAndroidResources = true
   }
@@ -70,6 +80,13 @@ android {
     resources.excludes += setOf("META-INF/*.version", "META-INF/DEPENDENCIES")
   }
 }
+
+// tinyasr 静态库（Rust 交叉编译）：脚本内部有 stamp 判断，产物新鲜时瞬时退出。
+// 挂在 preBuild 上，保证 CMake 配置时 libs/arm64-v8a/libtinyasr.a 已就位。
+val buildTinyAsr by tasks.registering(Exec::class) {
+  commandLine("bash", rootProject.file("scripts/build-tinyasr.sh").absolutePath)
+}
+tasks.matching { it.name == "preBuild" }.configureEach { dependsOn(buildTinyAsr) }
 
 dependencies {
   implementation(libs.androidx.core.ktx)

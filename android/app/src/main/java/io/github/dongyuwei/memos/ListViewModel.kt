@@ -31,8 +31,8 @@ class ListViewModel : ViewModel() {
     val state: StateFlow<ListState> = _state
     private var booted = false
 
-    // 主备地址列表：一次操作内一个实例，切换后粘住备用地址（分页同步不每页重付超时）。
-    private fun api(settings: Settings) = MemosApi(settings.servers, settings.token!!)
+    // 一次操作内一个实例，切换后粘住备用地址（分页同步不每页重付超时）；统一从 Settings.api() 拿。
+    private fun api(settings: Settings) = settings.api()
 
     private fun emit(store: MemoStore, error: String? = null) =
         _state.update { it.copy(rows = store.list(), busy = false, error = error) }
@@ -157,12 +157,19 @@ class ListViewModel : ViewModel() {
                     else store.saveOfflineDraft(existing.id, content)
                     SaveResult.DraftSaved
                 } catch (e: ApiException) {
-                    if (e.httpCode == 404) {
+                    when {
+                        // 代理在线、后端失联（mac mini 断电时 VPS 回 502）：是"连不上"而不是"拒绝内容"，
+                        // 走 IOException 那条路落草稿。信任边界不变：4xx 与其余 5xx 仍如实报错、不落草稿。
+                        e.isGatewayError -> {
+                            if (existing == null) store.insertDraft(content)
+                            else store.saveOfflineDraft(existing.id, content)
+                            SaveResult.DraftSaved
+                        }
                         // Ghost：备忘在服务器上已被删（web 删的，增量不同步删除）。
                         // 如实报错并指出去处；不落草稿（服务端拒绝不是网络问题，见上面的信任边界）。
-                        SaveResult.Failed("这条备忘已在服务器上删除，可在列表长按删除本地副本")
-                    } else {
-                        SaveResult.Failed(e.message ?: "保存失败")
+                        e.httpCode == 404 ->
+                            SaveResult.Failed("这条备忘已在服务器上删除，可在列表长按删除本地副本")
+                        else -> SaveResult.Failed(e.message ?: "保存失败")
                     }
                 } catch (e: Exception) {
                     SaveResult.Failed(e.message ?: "保存失败")
@@ -192,6 +199,9 @@ class ListViewModel : ViewModel() {
                             // 26.11.3 实测：DELETE 不存在的 memo 返回 404 + "memo not found"。
                             store.deleteLocal(local.id)
                             SaveResult.Deleted
+                        } else if (e.isGatewayError) {
+                            // 代理回的 502/503/504：后端失联，和连不上是一回事。
+                            SaveResult.Failed("删除需要联网")
                         } else {
                             SaveResult.Failed(e.message ?: "删除失败")
                         }

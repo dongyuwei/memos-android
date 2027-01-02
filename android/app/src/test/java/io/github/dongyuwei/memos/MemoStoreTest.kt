@@ -114,6 +114,27 @@ class MemoStoreTest {
     }
 
     @Test
+    fun offlineEditBumpsDraftToTopByLocalMtime() {
+        // 老 memo（updateTime 很早）离线编辑后必须浮到草稿区最上面：
+        // 它的服务端 update_time 还是老值，草稿区内排序依据只能是本地修改时刻。
+        store.upsert(memo("old", "old", "2025-06-01T00:00:00Z"))
+        val draft = store.insertDraft("newer draft")
+        Thread.sleep(5) // local_mtime 毫秒粒度，确保两次修改不同毫秒
+        store.saveOfflineDraft("old", "edited offline")
+        assertEquals(listOf("old", draft), store.list().map { it.id })
+        // 上传顺序依旧按创建先后（drafts() 的语义不变）：old 的 create_time 更早，先传
+        assertEquals(listOf("old", draft), store.drafts().map { it.id })
+    }
+
+    @Test
+    fun insertDraftStampsLocalTimesForTheCard() {
+        val id = store.insertDraft("x")
+        val local = store.get(id)!!
+        assertTrue(local.memo.createTime.isNotEmpty()) // 卡片时间不显示空白
+        assertTrue(local.localMtime > 0) // 草稿区排序 + 卡片本地时刻
+    }
+
+    @Test
     fun attachmentsRoundTrip() {
         val atts = listOf(
             Attachment(name = "attachments/abc123", filename = "截图 1.png", type = "image/png"),

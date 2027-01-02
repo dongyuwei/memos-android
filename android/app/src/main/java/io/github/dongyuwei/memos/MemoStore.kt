@@ -6,12 +6,13 @@ import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import kotlinx.serialization.json.Json
+import java.time.Instant
 
 const val STATE_SYNCED = "synced"
 const val STATE_DRAFT = "draft" // local-only or edited while offline; upload pending
 
 /** A memo plus its local sync state. */
-data class LocalMemo(val memo: Memo, val state: String) {
+data class LocalMemo(val memo: Memo, val state: String, val localMtime: Long = 0L) {
     val id: String get() = memo.id
     val isDraft: Boolean get() = state == STATE_DRAFT
 }
@@ -21,7 +22,7 @@ data class LocalMemo(val memo: Memo, val state: String) {
  * (content/visibility/create_time/update_time) plus a local `state`; the full
  * memos schema is out of scope because access is REST-only.
  */
-class MemoStore(context: Context) : SQLiteOpenHelper(context, "memos.db", null, 4) {
+class MemoStore(context: Context) : SQLiteOpenHelper(context, "memos.db", null, 5) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
             """CREATE TABLE memos (
@@ -33,7 +34,8 @@ class MemoStore(context: Context) : SQLiteOpenHelper(context, "memos.db", null, 
                 state TEXT NOT NULL DEFAULT '$STATE_SYNCED',
                 attachments TEXT NOT NULL DEFAULT '',
                 parent TEXT NOT NULL DEFAULT '',
-                comment_count INTEGER NOT NULL DEFAULT 0
+                comment_count INTEGER NOT NULL DEFAULT 0,
+                local_mtime INTEGER NOT NULL DEFAULT 0
             )"""
         )
         db.execSQL("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
@@ -50,9 +52,12 @@ class MemoStore(context: Context) : SQLiteOpenHelper(context, "memos.db", null, 
         // v3 -> v4: meta 键值表——本地同步状态（增量同步阈值）。不存配置文件：
         // 配置保存会重写它，而阈值需要跨启动存活、且配置变更时显式清除。
         if (oldVersion < 4) db.execSQL("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        // v4 -> v5: 本地修改时刻（epoch millis）。草稿区按它倒序——离线编辑一条老 memo
+        // 时服务端 update_time 还是老值，不记本地时刻它就浮不到草稿区最上面。
+        if (oldVersion < 5) db.execSQL("ALTER TABLE memos ADD COLUMN local_mtime INTEGER NOT NULL DEFAULT 0")
     }
 
-    private val columns = "id, content, visibility, create_time, update_time, state, attachments, parent, comment_count"
+    private val columns = "id, content, visibility, create_time, update_time, state, attachments, parent, comment_count, local_mtime"
 
     private fun row(c: Cursor) = LocalMemo(
         Memo(
@@ -66,10 +71,11 @@ class MemoStore(context: Context) : SQLiteOpenHelper(context, "memos.db", null, 
             commentCount = c.getInt(8),
         ),
         c.getString(5),
+        c.getLong(9),
     )
 
     /** Top-level memos only: comments live in their memo's screen, not the list. */
-    fun list(): List<LocalMemo> = query("SELECT $columns FROM memos WHERE parent = '' ORDER BY state = '$STATE_DRAFT' DESC, update_time DESC, create_time DESC")
+    fun list(): List<LocalMemo> = query("SELECT $columns FROM memos WHERE parent = '' ORDER BY state = '$STATE_DRAFT' DESC, local_mtime DESC, update_time DESC, create_time DESC")
 
     /** Comments on one memo, oldest first. */
     fun commentsOf(parentId: String): List<LocalMemo> =
@@ -96,14 +102,14 @@ class MemoStore(context: Context) : SQLiteOpenHelper(context, "memos.db", null, 
             "%" + kw.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
         }.toTypedArray()
         return query(
-            "SELECT $columns FROM memos WHERE parent = '' AND $where ORDER BY state = '$STATE_DRAFT' DESC, update_time DESC, create_time DESC", *args
+            "SELECT $columns FROM memos WHERE parent = '' AND $where ORDER BY state = '$STATE_DRAFT' DESC, local_mtime DESC, update_time DESC, create_time DESC", *args
         )
     }
 
     private fun query(sql: String, vararg args: String): List<LocalMemo> =
         readableDatabase.rawQuery(sql, args).use { c -> buildList { while (c.moveToNext()) add(row(c)) } }
 
-    private fun valuesOf(m: Memo, state: String) = ContentValues().apply {
+    private fun valuesOf(m: Memo, state: String, localMtime: Long = 0L) = ContentValues().apply {
         put("id", m.id)
         put("content", m.content)
         put("visibility", m.visibility)
@@ -113,10 +119,11 @@ class MemoStore(context: Context) : SQLiteOpenHelper(context, "memos.db", null, 
         put("attachments", json.encodeToString(m.attachments))
         put("parent", m.parent)
         put("comment_count", m.commentCount)
+        put("local_mtime", localMtime)
     }
 
-    fun upsert(m: Memo, state: String = STATE_SYNCED) {
-        writableDatabase.insertWithOnConflict("memos", null, valuesOf(m, state), SQLiteDatabase.CONFLICT_REPLACE)
+    fun upsert(m: Memo, state: String = STATE_SYNCED, localMtime: Long = 0L) {
+        writableDatabase.insertWithOnConflict("memos", null, valuesOf(m, state, localMtime), SQLiteDatabase.CONFLICT_REPLACE)
     }
 
     /** Batch upsert in one transaction — per-row autocommit is ~7x slower (fsync per row). */
@@ -134,14 +141,20 @@ class MemoStore(context: Context) : SQLiteOpenHelper(context, "memos.db", null, 
     /** Creates a local-only row; returns its id ("local_..."). parent != "" 即离线发的评论。 */
     fun insertDraft(content: String, parent: String = ""): String {
         val id = "local_${System.currentTimeMillis()}_${(0..999).random()}"
-        upsert(Memo(name = "memos/$id", content = content, parent = parent), STATE_DRAFT)
+        // createTime 补当前时刻：服务端时间不存在，卡片上不至于显示空白。
+        upsert(
+            Memo(name = "memos/$id", content = content, parent = parent, createTime = Instant.now().toString()),
+            STATE_DRAFT,
+            System.currentTimeMillis(),
+        )
         return id
     }
 
     /** Offline edit of an existing memo: keep server id, mark upload pending. */
     fun saveOfflineDraft(id: String, content: String) {
         writableDatabase.execSQL(
-            "UPDATE memos SET content = ?, state = '$STATE_DRAFT' WHERE id = ?", arrayOf(content, id)
+            "UPDATE memos SET content = ?, state = '$STATE_DRAFT', local_mtime = ? WHERE id = ?",
+            arrayOf<Any>(content, System.currentTimeMillis(), id),
         )
     }
 

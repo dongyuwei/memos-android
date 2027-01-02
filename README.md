@@ -14,20 +14,24 @@ made comments memos with a `parent`.
 - **Comments**: read and write, on the note's own screen (a comment is a memo with a
   `parent` since 26.10). The list shows a 💬 count; deleting a comment is web-only.
 - **Offline-first**: notes are cached in local SQLite; the app starts by pulling the 20 newest and works fine offline.
-- **Offline drafts**: saving without a connection stores the note locally, marked *draft*; the next manual sync uploads it.
+- **Offline drafts**: saving without a connection stores the note locally, marked *draft*; the next manual sync uploads it. A reverse proxy answering **502/503/504** (proxy up, memos backend down) counts as unreachable too and also saves a draft.
+- **Drafts first**: unsent drafts always sit at the top of the list, newest edit first (by local edit time), each with a ✎ draft badge; a labelled divider separates them from the synced notes.
+- **Voice input** (new note / edit): offline dictation with [tinyasr](https://github.com/dkaraush/tinyasr) — the audio never leaves the phone. Chinese model by default; switch to English in *Settings* and download the model on demand (~35 MB each, GitHub → HuggingFace → hf-mirror fallback). Tap 🎤 in the editor, speak, tap *Done*; the text is inserted at the cursor.
 - **Sync** button: pushes pending drafts and refreshes the cache. The first sync (and after changing the server config) pulls everything and drops notes deleted on the server; later syncs are **incremental** — only notes updated since the last sync, so server-side deletions are not reconciled until the next full sync.
 - **Search**: space-separated keywords, all must match (SQL `AND`, case-insensitive substring) over the local cache.
-- **Sorting**: drafts first, then by update time, then create time.
+- **Sorting**: drafts first (by local edit time), then by update time, then create time.
 
 ## Build
 
 ```sh
 cd android
-./gradlew :app:assembleDebug        # app-debug.apk
+./gradlew :app:assembleDebug        # app-debug.apk (arm64-v8a only)
 ./gradlew :app:testDebugUnitTest    # unit tests (JVM, no emulator)
 ```
 
-CI (GitHub Actions, `.github/workflows/android.yml`) runs the unit tests and publishes a pre-release APK per commit on `master`. Optional signing via repo secrets `MEMOS_KEYSTORE_BASE64` / `MEMOS_KEYSTORE_PASSWORD` / `MEMOS_KEY_ALIAS` / `MEMOS_KEY_PASSWORD`; without them the APK is debug-signed with a fixed committed key, so updates install over each other.
+Voice input needs the tinyasr static library, cross-compiled on the first build by `scripts/build-tinyasr.sh` (Rust + Android NDK; the script installs the `aarch64-linux-android` rustup target if missing). It expects the tinyasr source at `../inputmethod/tinyasr` next to this repo — override with `TINYASR_SRC=/path/to/tinyasr`. The `.a` is gitignored and rebuilt only when the Rust sources change. tinyasr is **GPL-3.0-or-later**; an APK that ships it inherits that licence.
+
+CI (GitHub Actions, `.github/workflows/android.yml`) runs the unit tests and publishes a pre-release APK per commit on `master`. It checks out a pinned tinyasr commit and sets up Rust with the Android target. Optional signing via repo secrets `MEMOS_KEYSTORE_BASE64` / `MEMOS_KEYSTORE_PASSWORD` / `MEMOS_KEY_ALIAS` / `MEMOS_KEY_PASSWORD`; without them the APK is debug-signed with a fixed committed key, so updates install over each other.
 
 ## Notes
 

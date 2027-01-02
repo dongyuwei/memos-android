@@ -24,9 +24,12 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -34,7 +37,10 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -59,15 +65,25 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import io.github.dongyuwei.memos.voice.DictationController
+import io.github.dongyuwei.memos.voice.DictationPhase
+import io.github.dongyuwei.memos.voice.DictationUiState
+import io.github.dongyuwei.memos.voice.TinyAsrJni
+import io.github.dongyuwei.memos.voice.VoiceModels
+import io.github.dongyuwei.memos.voice.insertInto
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -153,6 +169,10 @@ private fun SetupScreen(settings: Settings, store: MemoStore, onBack: () -> Unit
     var error by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
     val cs = MaterialTheme.colorScheme
+    // 系统返回键 = 「返回主界面」：有可回的列表时才接管；首次启动（无服务器配置）不接管，
+    // 返回键照旧退出 App——没有可回的地方。
+    val canReturn = settings.server != null && settings.token != null
+    BackHandler(enabled = canReturn) { onBack() }
     Box(
         Modifier.fillMaxSize()
             .background(Brush.verticalGradient(listOf(cs.primaryContainer.copy(alpha = 0.6f), cs.background, cs.background))),
@@ -244,13 +264,101 @@ private fun SetupScreen(settings: Settings, store: MemoStore, onBack: () -> Unit
                             modifier = Modifier.weight(1f).height(48.dp),
                         ) { Text(if (busy) "连接中…" else "连接") }
                         // 已有配置时才给返回（首次进入没有可回的列表）；不点“连接”直接返回则配置不变。
-                        if (settings.server != null) {
+                        if (canReturn) {
                             TextButton(onClick = onBack) { Text("返回主界面") }
                         }
                     }
                 }
             }
+            Spacer(Modifier.height(16.dp))
+            VoiceSettingsCard(settings)
         }
+    }
+}
+
+/** 语音输入卡片：识别语言（中文/English）切换 + 模型按需下载（带进度）。 */
+@Composable
+private fun VoiceSettingsCard(settings: Settings) {
+    val cs = MaterialTheme.colorScheme
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    var lang by remember { mutableStateOf(settings.voiceLang) }
+    var downloadedTick by remember { mutableStateOf(0) }
+    var downloading by remember { mutableStateOf(false) }
+    var progress by remember { mutableStateOf(0f) }
+    var error by remember { mutableStateOf<String?>(null) }
+    val installed = remember(lang, downloadedTick) { VoiceModels.installed(context, lang) }
+
+    Surface(color = cs.surfaceContainerLowest, shape = RoundedCornerShape(28.dp), modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text("语音输入", style = MaterialTheme.typography.titleMedium)
+            Text(
+                "离线听写（tinyasr），语音不出本机。模型约 30–36MB，首次使用需下载。",
+                style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant,
+            )
+            // 单选用复选框样式（FilterChip 的选中态在暗色下几乎看不出）：整行可点，选中行整行染 primaryContainer。
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                LangOption("中文（简体）", lang == VoiceModels.LANG_ZH) {
+                    lang = VoiceModels.LANG_ZH; settings.saveVoiceLang(VoiceModels.LANG_ZH)
+                }
+                LangOption("English", lang == VoiceModels.LANG_EN) {
+                    lang = VoiceModels.LANG_EN; settings.saveVoiceLang(VoiceModels.LANG_EN)
+                }
+            }
+            Text(
+                when {
+                    downloading -> "下载中 ${ (progress * 100).toInt() }%"
+                    installed -> "模型已下载（${VoiceModels.sizeMb(context, lang)}MB）"
+                    else -> "模型未下载"
+                },
+                style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant,
+            )
+            if (downloading) {
+                LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
+            } else {
+                Button(
+                    enabled = !downloading,
+                    onClick = {
+                        downloading = true
+                        progress = 0f
+                        error = null
+                        scope.launch {
+                            try {
+                                withContext(Dispatchers.IO) {
+                                    VoiceModels.download(context, lang) { p -> progress = p }
+                                }
+                                downloadedTick++
+                            } catch (e: Exception) {
+                                error = e.message ?: "下载失败"
+                            }
+                            downloading = false
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth().height(44.dp),
+                ) { Text(if (installed) "重新下载模型" else "下载模型") }
+            }
+            error?.let { Notice(it, cs.errorContainer, cs.onErrorContainer) }
+        }
+    }
+}
+
+/** 识别语言的一行：复选框 + 标签，整行可点；选中行整行染色，比 FilterChip 的选中态明显得多。 */
+@Composable
+private fun LangOption(label: String, selected: Boolean, onSelect: () -> Unit) {
+    val cs = MaterialTheme.colorScheme
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
+            .background(if (selected) cs.primaryContainer else Color.Transparent)
+            .toggleable(value = selected, onValueChange = { onSelect() }, role = Role.Checkbox)
+            .padding(horizontal = 10.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Checkbox(checked = selected, onCheckedChange = null) // 点击交给整行的 toggleable
+        Spacer(Modifier.width(8.dp))
+        Text(
+            label, style = MaterialTheme.typography.bodyLarge,
+            color = if (selected) cs.onPrimaryContainer else cs.onSurface,
+        )
     }
 }
 
@@ -345,7 +453,11 @@ private fun MemoListScreen(
                     Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                 ) {
-                    items(rows, key = { it.id }) { local ->
+                    // 草稿区与已上传区之间一道带标签的分隔线：行序是草稿在前，
+                    // 分界点 = 第一条非草稿的位置（有草稿在它上面才画）。
+                    val firstSynced = rows.indexOfFirst { !it.isDraft }
+                    itemsIndexed(rows, key = { _, local -> local.id }) { i, local ->
+                        if (i == firstSynced && i > 0) SyncedDivider()
                         MemoCard(local, onOpen = { onOpen(local) }, onDelete = { confirmDelete = local })
                     }
                 }
@@ -389,11 +501,14 @@ private fun MemoCard(local: LocalMemo, onOpen: () -> Unit, onDelete: () -> Unit)
             Spacer(Modifier.height(9.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    local.memo.updateTime.take(16).replace('T', ' '),
+                    // 草稿显示本地修改时刻（服务端时间对本地草稿不存在、对离线编辑已过时），
+                    // 已同步的显示服务端 updateTime。
+                    if (local.isDraft && local.localMtime > 0) formatLocalTime(local.localMtime)
+                    else local.memo.updateTime.take(16).replace('T', ' '),
                     style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant,
                 )
                 if (local.memo.visibility == "PRIVATE") Tag("私密", cs.secondaryContainer, cs.onSecondaryContainer)
-                if (local.isDraft) Tag("草稿未上传", cs.tertiaryContainer, cs.onTertiaryContainer)
+                if (local.isDraft) Tag("✎ 草稿", cs.tertiaryContainer, cs.onTertiaryContainer)
                 if (images > 0) {
                     Text(
                         "📷 $images", style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant,
@@ -421,6 +536,31 @@ private fun Tag(text: String, container: Color, content: Color) {
     )
 }
 
+/**
+ * 草稿区与已上传区的分界：一条细线 + 居中小字。列表排序保证草稿在前，
+ * 这道线是给"最上面这批还没传上去"的视觉锚点。
+ */
+@Composable
+private fun SyncedDivider() {
+    val cs = MaterialTheme.colorScheme
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        HorizontalDivider(Modifier.weight(1f), color = cs.outlineVariant)
+        Text(
+            "已上传", style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 10.dp),
+        )
+        HorizontalDivider(Modifier.weight(1f), color = cs.outlineVariant)
+    }
+}
+
+/** epoch millis → "yyyy-MM-dd HH:mm"（本机时区），卡片上草稿的本地修改时刻。 */
+private fun formatLocalTime(epochMs: Long): String =
+    java.time.Instant.ofEpochMilli(epochMs).atZone(java.time.ZoneId.systemDefault())
+        .format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm"))
+
 /** 提示条：淡色底 + 同色系文字，比一行裸红字柔和。 */
 @Composable
 private fun Notice(text: String, container: Color, content: Color, modifier: Modifier = Modifier) {
@@ -441,7 +581,7 @@ private fun MemoEditScreen(
     onError: (String) -> Unit,
 ) {
     val context = LocalContext.current
-    var draft by remember { mutableStateOf(existing?.memo?.content ?: share?.text.orEmpty()) }
+    var draft by remember { mutableStateOf(TextFieldValue(existing?.memo?.content ?: share?.text.orEmpty())) }
     var editing by remember { mutableStateOf(existing == null) } // existing memos open rendered
     // 编辑态的图片列表（仿 memos web：缩略图 + 删除 + 上下移动），保存时整体写回。
     var attachments by remember { mutableStateOf(existing?.memo?.attachments.orEmpty()) }
@@ -460,11 +600,35 @@ private fun MemoEditScreen(
     val pickImages = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         items = items + uris.map { pendingItem(context, it) }
     }
+    // 听写：控制器非空 = 会话进行中；HUD 显示实时文本，完成后在光标处插入。
+    var dictation by remember { mutableStateOf<DictationController?>(null) }
+    val dictState by (dictation?.state ?: MutableStateFlow(DictationUiState())).collectAsStateWithLifecycle()
+    val dictating = dictState.phase != DictationPhase.IDLE
+    fun startDictation() {
+        if (dictating) return
+        val c = DictationController(context.applicationContext, settings.voiceLang)
+        dictation = c
+        c.start(
+            onFinal = { text ->
+                if (text.isNotBlank()) draft = insertAtCursor(draft, text)
+                c.dispose()
+                if (dictation == c) dictation = null
+            },
+            onError = { msg ->
+                onError(msg)
+                c.dispose()
+                if (dictation == c) dictation = null
+            },
+        )
+    }
+    val micPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) startDictation() else onError("需要麦克风权限才能语音输入")
+    }
     // 「取消」：新备忘直接丢弃退出，已有备忘退回查看态并丢掉未保存的改动。
     val cancelEdit = {
         if (existing == null) onDone()
         else {
-            draft = existing.memo.content
+            draft = TextFieldValue(existing.memo.content)
             items = attachments.map { ImgItem.Existing(it) }
             editing = false
         }
@@ -485,12 +649,25 @@ private fun MemoEditScreen(
                 modifier = Modifier.weight(1f).padding(start = 8.dp),
             )
             if (editing) {
-                TextButton(enabled = !state.busy && !uploading, onClick = { pickImages.launch(arrayOf("image/*")) }) { Text("图片") }
-                TextButton(onClick = cancelEdit) { Text("取消") }
+                TextButton(enabled = !state.busy && !uploading && !dictating, onClick = { pickImages.launch(arrayOf("image/*")) }) { Text("图片") }
+                // 听写入口：缺原生库不显示；未授权则请求权限；未下载模型提示去处。
+                if (TinyAsrJni.available) {
+                    TextButton(
+                        enabled = !state.busy && !uploading && !dictating,
+                        onClick = {
+                            if (!VoiceModels.installed(context, settings.voiceLang)) {
+                                onError("语音模型未下载：请到 设置 → 语音输入 下载")
+                            } else {
+                                micPermission.launch(android.Manifest.permission.RECORD_AUDIO)
+                            }
+                        },
+                    ) { Text("🎤") }
+                }
+                TextButton(enabled = !dictating, onClick = cancelEdit) { Text("取消") }
                 Button(
-                    enabled = !state.busy && !uploading,
+                    enabled = !state.busy && !uploading && !dictating,
                     onClick = {
-                        vm.save(store, settings, existing, draft) { r ->
+                        vm.save(store, settings, existing, draft.text) { r ->
                             when (r) {
                                 is SaveResult.Saved -> {
                                     val removed = existing?.memo?.attachments
@@ -503,7 +680,7 @@ private fun MemoEditScreen(
                                         scope.launch {
                                             try {
                                                 val fresh = withContext(Dispatchers.IO) {
-                                                    val api = MemosApi(servers, token)
+                                                    val api = settings.api()
                                                     persistImages(api, r.memo.id, items, removed) { uri ->
                                                         context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: ByteArray(0)
                                                     }
@@ -558,6 +735,34 @@ private fun MemoEditScreen(
             )
         }
         if (editing) {
+            // 听写 HUD：加载/听写/收尾时的实时文本 + 停止/取消。
+            if (dictating) {
+                Surface(
+                    color = cs.secondaryContainer,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                ) {
+                    Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                when (dictState.phase) {
+                                    DictationPhase.LOADING -> "正在加载语音模型…"
+                                    DictationPhase.FINISHING -> "正在整理文字…"
+                                    else -> "听写中，请说话…"
+                                },
+                                style = MaterialTheme.typography.labelSmall, color = cs.onSecondaryContainer,
+                            )
+                            Text(
+                                dictState.visible.ifBlank { "…" },
+                                style = MaterialTheme.typography.bodySmall, color = cs.onSecondaryContainer,
+                                maxLines = 2, overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        TextButton(onClick = { dictation?.cancel() }) { Text("取消", color = cs.error) }
+                        TextButton(onClick = { dictation?.stop() }) { Text("完成") }
+                    }
+                }
+            }
             OutlinedTextField(
                 value = draft, onValueChange = { draft = it },
                 modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 12.dp),
@@ -591,7 +796,7 @@ private fun MemoEditScreen(
         } else {
             // 正文 + 附件图片：图片在 attachments 字段里，不在正文 markdown 中。
             Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
-                RenderedMarkdown(draft, Modifier.fillMaxWidth())
+                RenderedMarkdown(draft.text, Modifier.fillMaxWidth())
                 attachments
                     .filter { it.type.startsWith("image/") }
                     .forEach { att ->
@@ -611,8 +816,6 @@ private fun MemoEditScreen(
  */
 @Composable
 private fun CommentSection(store: MemoStore, settings: Settings, memo: LocalMemo, onError: (String) -> Unit) {
-    val servers = settings.servers
-    val token = settings.token.orEmpty()
     val scope = rememberCoroutineScope()
     val vm: ListViewModel = viewModel()
     var comments by remember { mutableStateOf(store.commentsOf(memo.memo.id)) }
@@ -626,7 +829,7 @@ private fun CommentSection(store: MemoStore, settings: Settings, memo: LocalMemo
     fun pull() = scope.launch {
         try {
             withContext(Dispatchers.IO) {
-                val api = MemosApi(servers, token)
+                val api = settings.api()
                 val fresh = api.comments(memo.memo.id)
                 // 完整列表（没被 page_size 截断）才敢据此丢掉服务器上已删的评论，
                 // 否则 web 上删掉的评论会一直挂在 App 里，点删除还会撞 404。
@@ -735,18 +938,20 @@ private fun CommentSection(store: MemoStore, settings: Settings, memo: LocalMemo
                     scope.launch {
                         try {
                             withContext(Dispatchers.IO) {
-                                MemosApi(servers, token).create(body, parent = "memos/${memo.memo.id}")
+                                settings.api().create(body, parent = "memos/${memo.memo.id}")
                             }
                             text = ""
                             pull() // 重新拉评论，父备忘的 commentCount 也跟着更新
-                        } catch (e: java.io.IOException) {
-                            // 连不上就存成本地评论草稿，联网后点“同步”再发（和备忘草稿一条路）。
-                            withContext(Dispatchers.IO) { store.insertDraft(body, parent = "memos/${memo.memo.id}") }
-                            comments = store.commentsOf(memo.memo.id)
-                            text = ""
-                            onError("服务器连不上，评论已存为本地草稿，联网后点“同步”发送")
                         } catch (e: Exception) {
-                            onError("评论发送失败：${e.message}")
+                            if (e is java.io.IOException || (e is ApiException && e.isGatewayError)) {
+                                // 连不上（含后端失联时代理回的 502）就存成本地评论草稿，联网后点“同步”再发（和备忘草稿一条路）。
+                                withContext(Dispatchers.IO) { store.insertDraft(body, parent = "memos/${memo.memo.id}") }
+                                comments = store.commentsOf(memo.memo.id)
+                                text = ""
+                                onError("服务器连不上，评论已存为本地草稿，联网后点“同步”发送")
+                            } else {
+                                onError("评论发送失败：${e.message}")
+                            }
                         }
                         sending = false
                     }
@@ -826,3 +1031,9 @@ private fun RenderedMarkdown(markdown: String, modifier: Modifier = Modifier) {
 internal fun Color.argbInt(): Int = android.graphics.Color.argb(
     (alpha * 255).toInt(), (red * 255).toInt(), (green * 255).toInt(), (blue * 255).toInt(),
 )
+
+/** 听写结果插到光标处（有选区则替换），返回新 TextFieldValue。 */
+internal fun insertAtCursor(v: TextFieldValue, text: String): TextFieldValue {
+    val (newText, pos) = insertInto(v.text, v.selection.start, v.selection.end, text)
+    return TextFieldValue(newText, TextRange(pos))
+}

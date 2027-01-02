@@ -2,6 +2,7 @@ package io.github.dongyuwei.memos
 
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
@@ -205,6 +206,20 @@ class ApiTest {
         val e = assertThrows(ApiException::class.java) { api.list(pageSize = 1) }
         assertEquals(401, e.httpCode)
         assertEquals(1, calls.size) // 服务器已应答，不试备用地址
+    }
+
+    @Test
+    fun gatewayErrorsCountAsUnreachableButOtherCodesDoNot() {
+        // mac mini 断电时公网 VPS 替后端回 502（HTML 正文，没有 message 字段）：
+        // 这是"后端不可达"，调用方据此落草稿；401/404/500 等仍是服务器的明确答复，不落草稿。
+        val api = MemosApi("http://host:5230", "memos_pat_test") { HttpResponse(502, "<html>502 Bad Gateway</html>") }
+        val e = assertThrows(ApiException::class.java) { api.create("x") }
+        assertEquals(502, e.httpCode)
+        assertEquals("HTTP 502", e.message)
+        assertTrue(e.isGatewayError)
+        assertTrue(ApiException(503, "").isGatewayError)
+        assertTrue(ApiException(504, "").isGatewayError)
+        for (code in listOf(400, 401, 404, 500, 501)) assertFalse(ApiException(code, "").isGatewayError)
     }
 
     @Test

@@ -11,7 +11,15 @@ import java.net.URL
 import java.util.Base64
 import java.util.Properties
 
-class ApiException(val httpCode: Int, message: String) : Exception(message)
+class ApiException(val httpCode: Int, message: String) : Exception(message) {
+    /**
+     * 网关类错误（502/503/504）：反向代理或 tailscale serve 在线，但后端 memos 本体连不上
+     * （家里的 mac mini 断电时，公网 VPS 就这样替它回 502）。这不是服务器拒绝内容，
+     * 而是"服务器不可达"——调用方与 IOException 同等对待（落草稿、下次同步再传）。
+     * 其余 4xx/5xx 仍是服务器的明确答复，照旧如实报错。
+     */
+    val isGatewayError: Boolean get() = httpCode == 502 || httpCode == 503 || httpCode == 504
+}
 
 /** 一条备忘一次取回的评论上限；取满这个数就说明列表可能被截断。 */
 const val COMMENT_PAGE = 200
@@ -203,6 +211,12 @@ class Settings private constructor(private val file: File) {
     val servers: List<String> get() = listOfNotNull(server, serverFallback).distinct()
     val token: String? get() = props().getProperty("token")?.takeIf { it.isNotEmpty() }
 
+    /** 语音输入的识别语言："zh"（默认）或 "en"（VoiceModels.LANG_*）。 */
+    val voiceLang: String get() = props().getProperty("voiceLang")?.takeIf { it.isNotEmpty() } ?: "zh"
+
+    /** REST 调用点（VM、编辑页图片、评论区）统一从这里拿实例：一次操作一个实例，用完即弃。 */
+    fun api(): MemosApi = MemosApi(servers, token!!)
+
     fun save(server: String, token: String, fallbackServer: String? = null) {
         val p = Properties().apply {
             setProperty("server", server.trim().trimEnd('/'))
@@ -210,14 +224,24 @@ class Settings private constructor(private val file: File) {
             val fb = fallbackServer?.trim()?.trimEnd('/').orEmpty()
             if (fb.isEmpty()) remove("serverFallback") else setProperty("serverFallback", fb)
         }
+        write(p)
+    }
+
+    fun saveVoiceLang(lang: String) {
+        val p = props()
+        p.setProperty("voiceLang", lang)
+        write(p)
+    }
+
+    fun clear() = file.delete()
+
+    private fun write(p: Properties) {
         file.writer().use { p.store(it, null) }
         file.setReadable(false, false)
         file.setReadable(true, true)
         file.setWritable(false, false)
         file.setWritable(true, true)
     }
-
-    fun clear() = file.delete()
 
     private fun props(): Properties {
         val p = Properties()
