@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
@@ -735,15 +736,17 @@ private fun MemoEditScreen(
             )
         }
         if (editing) {
-            // 听写 HUD：加载/听写/收尾时的实时文本 + 停止/取消。
+            // 听写 HUD：状态 + 取消/完成一行，下面是实时转写预览区（多行，超高滚动，自动跟随最新）。
             if (dictating) {
+                val hudScroll = rememberScrollState()
+                LaunchedEffect(dictState.visible) { hudScroll.animateScrollTo(hudScroll.maxValue) }
                 Surface(
                     color = cs.secondaryContainer,
                     shape = RoundedCornerShape(16.dp),
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
                 ) {
-                    Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
+                    Column(Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(
                                 when (dictState.phase) {
                                     DictationPhase.LOADING -> "正在加载语音模型…"
@@ -751,15 +754,19 @@ private fun MemoEditScreen(
                                     else -> "听写中，请说话…"
                                 },
                                 style = MaterialTheme.typography.labelSmall, color = cs.onSecondaryContainer,
+                                modifier = Modifier.weight(1f),
                             )
+                            TextButton(onClick = { dictation?.cancel() }) { Text("取消", color = cs.error) }
+                            TextButton(onClick = { dictation?.stop() }) { Text("完成") }
+                        }
+                        if (dictState.visible.isNotBlank()) {
                             Text(
-                                dictState.visible.ifBlank { "…" },
-                                style = MaterialTheme.typography.bodySmall, color = cs.onSecondaryContainer,
-                                maxLines = 2, overflow = TextOverflow.Ellipsis,
+                                dictState.visible,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = cs.onSecondaryContainer,
+                                modifier = Modifier.heightIn(max = 180.dp).verticalScroll(hudScroll),
                             )
                         }
-                        TextButton(onClick = { dictation?.cancel() }) { Text("取消", color = cs.error) }
-                        TextButton(onClick = { dictation?.stop() }) { Text("完成") }
                     }
                 }
             }

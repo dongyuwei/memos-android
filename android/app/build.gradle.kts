@@ -16,8 +16,8 @@ android {
     ndk { abiFilters += listOf("arm64-v8a") }
     // CI passes -PversionName/-PversionCode (e.g. from git run number).
     // 本地构建的默认值：发过一版给真机就要升 versionCode，否则同名同号看不出装的是新包。
-    versionCode = (project.findProperty("versionCode") as String?)?.toInt() ?: 2
-    versionName = (project.findProperty("versionName") as String?) ?: "0.2.0"
+    versionCode = (project.findProperty("versionCode") as String?)?.toInt() ?: 3
+    versionName = (project.findProperty("versionName") as String?) ?: "0.2.1"
   }
 
   signingConfigs {

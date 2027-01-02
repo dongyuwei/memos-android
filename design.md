@@ -148,7 +148,7 @@ memos-android/
   - `DictationController`：`AudioRecord`（VOICE_RECOGNITION，16kHz mono float，100ms 一块）；**所有 native 调用收在单线程 executor**（tinyasr 对象级非线程安全，且大核绑定要落在同一线程）；每次听写 load → session → push 循环 → finish → free，模型（~50MB）不常驻；`StateFlow<DictationUiState>` 给 HUD；`catch (e: Throwable)`——`UnsatisfiedLinkError` 不是 Exception，漏出去会带崩进程。
   - `DictationText.kt`：事件 JSON → 文本的纯函数（commit / partial / replace；`join=true` 直连，宽字符与全角标点两侧不加空格，其余 ASCII 词间补空格）+ 光标插入，JVM 可单测。
 - **语言**：`Settings.voiceLang`，`zh`（默认）/ `en`。模型码解析 `resolveLangCode`：zh 优先 `zh-Hans`，其余精确 → 前缀 → 兜底第一个。设置页“语音输入”卡片：整行可点的复选框二选一（原 FilterChip 的选中态在暗色下看不出来，真机反馈后换掉）+ 模型状态 / 线性下载进度 / 失败提示。
-- **流程**：编辑态 🎤 → 未下载模型提示去处 → `RequestPermission(RECORD_AUDIO)` → HUD（加载中 / 听写中 + 实时 partial / 整理中，取消/完成）→ 完成把文本插到光标处（有选区则替换），取消丢弃。评论区不加（需求只提新建/编辑）。
+- **流程**：编辑态 🎤 → 未下载模型提示去处 → `RequestPermission(RECORD_AUDIO)` → HUD（状态行 + 取消/完成；下方是实时转写预览区：多行、最高 180dp 可滚动、自动跟随最新，无内容时不占位）→ 完成把文本插到光标处（有选区则替换），取消丢弃。评论区不加（需求只提新建/编辑）。
 - **验证**：小米 10 Pro 真机 App 内下载模型成功、中文听写可用。模拟器的麦克风拾不到宿主扬声器声音，识别质量只能在真机验；同一 zh 模型在 Mac 上用 tinyasr CLI 转写测试 TTS，输出完全正确。
 
 ## 6. 测试
