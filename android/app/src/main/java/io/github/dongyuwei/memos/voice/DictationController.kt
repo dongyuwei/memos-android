@@ -11,15 +11,14 @@ import java.util.concurrent.Executors
 
 enum class DictationPhase { IDLE, LOADING, LISTENING, FINISHING }
 
-/** 听写 HUD 的状态：partial 实时刷，committed 是本次会话已定稿文本。 */
+/** 听写 HUD 的状态：committed 已定稿、partial 实时未定稿；levels 是波形历史（头 = 最新）。 */
 data class DictationUiState(
     val phase: DictationPhase = DictationPhase.IDLE,
     val committed: String = "",
     val partial: String = "",
+    val levels: List<Float> = emptyList(),
     val error: String? = null,
-) {
-    val visible: String get() = (committed + " " + partial).trim()
-}
+)
 
 /**
  * 一次听写会话：AudioRecord 录音 + tinyasr 流式识别。
@@ -89,16 +88,26 @@ class DictationController(private val context: Context, private val lang: String
             record = openRecord()
             record.startRecording()
             _state.value = DictationUiState(phase = DictationPhase.LISTENING)
+            SoundCues.play(SoundCues.Cue.START)
 
             var committed = ""
+            var levels = emptyList<Float>()
             val buf = FloatArray(CHUNK)
             while (!stopRequested) {
                 val n = record.read(buf, 0, CHUNK, AudioRecord.READ_BLOCKING)
                 if (n <= 0) continue
+                // 音量映射同 mac 版（VoiceSessionController）：level = min(1, rms * 8)
+                var sum = 0.0
+                for (i in 0 until n) {
+                    val v = buf[i]
+                    sum += v * v
+                }
+                val level = kotlin.math.min(1f, (kotlin.math.sqrt(sum / n) * 8f).toFloat())
+                levels = listOf(level) + levels.take(MAX_LEVELS - 1) // 头 = 最新，波形右进左出
                 val events = TinyAsrJni.sessionPush(session, buf.copyOf(n)) ?: continue
                 val t = parseEvents(events)
                 if (t.committed.isNotEmpty()) committed += t.committed
-                _state.value = _state.value.copy(committed = committed, partial = t.partial)
+                _state.value = _state.value.copy(committed = committed, partial = t.partial, levels = levels)
             }
 
             if (cancelRequested) {
@@ -109,10 +118,12 @@ class DictationController(private val context: Context, private val lang: String
                 val t = TinyAsrJni.sessionFinish(session)?.let { parseEvents(it) }
                 if (t?.committed?.isNotEmpty() == true) committed += t.committed
                 _state.value = _state.value.copy(committed = committed, partial = "")
+                SoundCues.play(SoundCues.Cue.STOP)
                 onFinal(committed)
             }
         } catch (e: Throwable) {
             // Throwable：UnsatisfiedLinkError 之类的库级错误也不能带崩进程，如实报给 UI
+            SoundCues.play(SoundCues.Cue.ERROR)
             val msg = e.message ?: e.toString()
             _state.value = DictationUiState(error = msg)
             onError(msg)
@@ -144,5 +155,6 @@ class DictationController(private val context: Context, private val lang: String
     companion object {
         const val SAMPLE_RATE = 16_000
         const val CHUNK = 1_600 // 100ms
+        const val MAX_LEVELS = 72 // 胶囊波形 (330-16)dp / 4.5dp ≈ 70 根，留 2 根余量
     }
 }

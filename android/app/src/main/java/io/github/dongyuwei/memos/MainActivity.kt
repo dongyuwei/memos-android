@@ -54,6 +54,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -66,6 +67,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
@@ -75,9 +77,12 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.window.Popup
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import io.github.dongyuwei.memos.voice.DictationController
+import io.github.dongyuwei.memos.voice.DictationHud
 import io.github.dongyuwei.memos.voice.DictationPhase
 import io.github.dongyuwei.memos.voice.DictationUiState
 import io.github.dongyuwei.memos.voice.TinyAsrJni
@@ -625,8 +630,10 @@ private fun MemoEditScreen(
     val micPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) startDictation() else onError("需要麦克风权限才能语音输入")
     }
+    DisposableEffect(Unit) { onDispose { dictation?.dispose() } } // 离开编辑页：释放引擎线程
     // 「取消」：新备忘直接丢弃退出，已有备忘退回查看态并丢掉未保存的改动。
     val cancelEdit = {
+        dictation?.cancel() // 听写中被取消：先停掉会话，本次内容丢弃
         if (existing == null) onDone()
         else {
             draft = TextFieldValue(existing.memo.content)
@@ -736,38 +743,10 @@ private fun MemoEditScreen(
             )
         }
         if (editing) {
-            // 听写 HUD：状态 + 取消/完成一行，下面是实时转写预览区（多行，超高滚动，自动跟随最新）。
+            // 听写 HUD：mac 版 tinyasr-app 悬浮胶囊的复刻，Popup 悬在屏幕顶部，不占编辑区。
             if (dictating) {
-                val hudScroll = rememberScrollState()
-                LaunchedEffect(dictState.visible) { hudScroll.animateScrollTo(hudScroll.maxValue) }
-                Surface(
-                    color = cs.secondaryContainer,
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
-                ) {
-                    Column(Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                when (dictState.phase) {
-                                    DictationPhase.LOADING -> "正在加载语音模型…"
-                                    DictationPhase.FINISHING -> "正在整理文字…"
-                                    else -> "听写中，请说话…"
-                                },
-                                style = MaterialTheme.typography.labelSmall, color = cs.onSecondaryContainer,
-                                modifier = Modifier.weight(1f),
-                            )
-                            TextButton(onClick = { dictation?.cancel() }) { Text("取消", color = cs.error) }
-                            TextButton(onClick = { dictation?.stop() }) { Text("完成") }
-                        }
-                        if (dictState.visible.isNotBlank()) {
-                            Text(
-                                dictState.visible,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = cs.onSecondaryContainer,
-                                modifier = Modifier.heightIn(max = 180.dp).verticalScroll(hudScroll),
-                            )
-                        }
-                    }
+                Popup(alignment = Alignment.TopCenter, offset = IntOffset(0, with(LocalDensity.current) { 84.dp.roundToPx() })) {
+                    DictationHud(state = dictState, onCancel = { dictation?.cancel() }, onDone = { dictation?.stop() })
                 }
             }
             OutlinedTextField(

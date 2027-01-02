@@ -105,7 +105,7 @@ memos-android/
             │   ├── MemoStore.kt           # SQLite 缓存 + 同步状态 + meta
             │   ├── Images.kt              # 附件下载/缓存/上传
             │   ├── Theme.kt
-            │   └── voice/                 # 语音输入（5A）：TinyAsrJni / VoiceModels / DictationController / DictationText
+            │   └── voice/                 # 语音输入（5A）：TinyAsrJni / VoiceModels / DictationController / DictationText / DictationHud（胶囊 HUD）/ SoundCues
             └── test/java/...              # 单元测试（见 §6），含进程内假服务器 MockStore（4B）
 ```
 
@@ -148,7 +148,9 @@ memos-android/
   - `DictationController`：`AudioRecord`（VOICE_RECOGNITION，16kHz mono float，100ms 一块）；**所有 native 调用收在单线程 executor**（tinyasr 对象级非线程安全，且大核绑定要落在同一线程）；每次听写 load → session → push 循环 → finish → free，模型（~50MB）不常驻；`StateFlow<DictationUiState>` 给 HUD；`catch (e: Throwable)`——`UnsatisfiedLinkError` 不是 Exception，漏出去会带崩进程。
   - `DictationText.kt`：事件 JSON → 文本的纯函数（commit / partial / replace；`join=true` 直连，宽字符与全角标点两侧不加空格，其余 ASCII 词间补空格）+ 光标插入，JVM 可单测。
 - **语言**：`Settings.voiceLang`，`zh`（默认）/ `en`。模型码解析 `resolveLangCode`：zh 优先 `zh-Hans`，其余精确 → 前缀 → 兜底第一个。设置页“语音输入”卡片：整行可点的复选框二选一（原 FilterChip 的选中态在暗色下看不出来，真机反馈后换掉）+ 模型状态 / 线性下载进度 / 失败提示。
-- **流程**：编辑态 🎤 → 未下载模型提示去处 → `RequestPermission(RECORD_AUDIO)` → HUD（状态行 + 取消/完成；下方是实时转写预览区：多行、最高 180dp 可滚动、自动跟随最新，无内容时不占位）→ 完成把文本插到光标处（有选区则替换），取消丢弃。评论区不加（需求只提新建/编辑）。
+- **HUD**：mac 版 tinyasr-app 悬浮胶囊的复刻（`DictationHud.kt`，源 = `App/VoiceHUDPanel.m` + `VoiceTheme.m` matrix 皮肤）：330×36dp 胶囊（底 `#1B2530`、边 `#26343F`），左侧音量呼吸圆点（录音橙 `#F2740B` 发光、待机青 `#2BE4C0`），全宽细波形（bar 1.5dp / pitch 4.5dp，头插最新、右进左出，高度 = 2.5 + 20 × (level^0.95 × 0.85)），单行尾随转写（已提交青色实色、partial 78% 透明、文字超宽两端渐隐 14/10dp、底色光晕），胶囊 Popup 悬在屏幕顶部（不占编辑区），下挂取消/完成小按钮。音量映射同 mac：`level = min(1, rms × 8)`，100ms 一采样（mac 是 75ms）。加载/整理时切 status 形态：波形隐藏、圆点青色、胶囊收缩到文字宽度。
+- **提示音**：开始/结束/出错的双音 chime（`SoundCues.kt`，移植 `VoiceSoundFeedback.m` 的合成：587→880 / 740→1175 / 330→220Hz，平方正弦包络防爆音，AudioTrack 静态流播放，独立线程）。
+- **流程**：编辑态 🎤 → 未下载模型提示去处 → `RequestPermission(RECORD_AUDIO)` → 悬浮胶囊 HUD → 完成把文本插到光标处（有选区则替换），取消丢弃；取消编辑/离开页面会连带取消听写并释放引擎线程。评论区不加（需求只提新建/编辑）。
 - **验证**：小米 10 Pro 真机 App 内下载模型成功、中文听写可用。模拟器的麦克风拾不到宿主扬声器声音，识别质量只能在真机验；同一 zh 模型在 Mac 上用 tinyasr CLI 转写测试 TTS，输出完全正确。
 
 ## 6. 测试

@@ -98,3 +98,9 @@ internal fun insertInto(text: String, selStart: Int, selEnd: Int, insert: String
     val newText = text.substring(0, s) + insert + text.substring(e)
     return newText to (s + insert.length)
 }
+
+/** 两个已拼好的文本段之间的连接（空格规则同词拼接），供 HUD 双色文本用。 */
+internal fun joinPieces(a: String, b: String): String {
+    if (a.isEmpty() || b.isEmpty()) return a + b
+    return concatPiece(a, b, false).substring(a.length) // 前缀 a 原样，取新增的连接部分（空格或空）
+}
